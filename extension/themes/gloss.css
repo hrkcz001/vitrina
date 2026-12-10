@@ -14,6 +14,7 @@
  */
 
 :root {
+    --vitrina-theme: gloss;
     --bar-height: 32px;
     --btn-width: 32px;
     --right-gap: calc(var(--btn-width) * 5); /* view + menu + 3 window buttons */

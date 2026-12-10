@@ -1,0 +1,183 @@
+/* Explicit native bookmark rows. The parent loads this per-window USER_SHEET
+ * after the theme and calls VitrinaBookmarks.setup(win). No rules apply until
+ * setup marks the native item container. Horizontal overflow never creates rows.
+ */
+#PersonalToolbar:has(#PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) {
+  --vitrina-bookmark-row-height: 28px;
+  --vitrina-bookmark-cell-width: 32px;
+  --vitrina-bookmark-control-width: 24px;
+}
+
+#personal-bookmarks:has(#PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+#PlacesToolbar:has(> #PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) {
+  display: flex !important;
+  align-items: flex-start !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  position: relative !important;
+}
+
+#PlacesToolbar > #PlacesToolbarItems[data-vitrina-bookmark-rows="true"] {
+  display: grid !important;
+  grid-template-rows: repeat(var(--vitrina-bookmark-rows), var(--vitrina-bookmark-row-height)) !important;
+  grid-auto-columns: var(--vitrina-bookmark-cell-width) !important;
+  grid-auto-flow: column !important;
+  align-content: start !important;
+  justify-content: start !important;
+  align-items: center !important;
+  box-sizing: border-box !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  width: 0 !important;
+  max-width: 100% !important;
+  /* Let the grid's fixed tracks size the block; a non-overlay scrollbar
+   * needs its own space rather than clipping the bottom of the final row. */
+  height: auto !important;
+  min-height: calc(var(--vitrina-bookmark-rows) * var(--vitrina-bookmark-row-height)) !important;
+  max-height: none !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  scrollbar-width: thin !important;
+  scrollbar-color: currentColor transparent !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  position: relative !important;
+}
+
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item,
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > toolbarseparator {
+  box-sizing: border-box !important;
+  width: var(--vitrina-bookmark-cell-width) !important;
+  min-width: var(--vitrina-bookmark-cell-width) !important;
+  max-width: var(--vitrina-bookmark-cell-width) !important;
+  height: var(--vitrina-bookmark-row-height) !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+}
+
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 4px 6px !important;
+  position: relative !important;
+  overflow: visible !important;
+}
+
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item:hover,
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item:focus-visible {
+  z-index: 2 !important;
+}
+
+/* XUL keeps the native label/accessibility name. Taking its painted text out
+ * of flow prevents reflow; pointer-events:none lets neighboring icons win
+ * hit testing even while the label is painted over them.
+ */
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item > .toolbarbutton-text {
+  display: block !important;
+  position: absolute !important;
+  inset-inline-start: 100% !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  width: max-content !important;
+  max-width: 160px !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding: 4px 8px !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  text-overflow: ellipsis !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  border-radius: 4px !important;
+  background: var(--arrowpanel-background, #25262b) !important;
+  color: var(--arrowpanel-color, inherit) !important;
+  box-shadow: 0 2px 5px rgb(0 0 0 / 35%) !important;
+  transition: opacity 0.12s ease-out !important;
+}
+
+/* Match the theme's full hover specificity, plus our scoped marker. */
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item[label]:not([label=""]):hover > .toolbarbutton-text,
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item[label]:not([label=""]):focus-visible > .toolbarbutton-text {
+  max-width: 160px !important;
+  margin: 0 !important;
+  pointer-events: none !important;
+  opacity: 1 !important;
+}
+
+#vitrina-bookmarks-add-row {
+  appearance: none !important;
+  display: flex !important;
+  position: static !important;
+  flex: 0 0 var(--vitrina-bookmark-control-width) !important;
+  order: 3 !important;
+  align-items: center !important;
+  justify-content: center !important;
+  box-sizing: border-box !important;
+  width: var(--vitrina-bookmark-control-width) !important;
+  min-width: 0 !important;
+  height: var(--vitrina-bookmark-row-height) !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 4px !important;
+  background: transparent !important;
+  color: inherit !important;
+}
+
+#vitrina-bookmarks-add-row > .toolbarbutton-text {
+  display: block !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  font-size: 16px !important;
+}
+
+#vitrina-bookmarks-add-row > .toolbarbutton-icon {
+  display: none !important;
+}
+
+#vitrina-bookmarks-add-row:hover:not([disabled="true"]) {
+  background: var(--toolbarbutton-hover-background, rgb(128 128 128 / 20%)) !important;
+}
+
+#vitrina-bookmarks-add-row:focus-visible {
+  outline: 1px solid currentColor !important;
+  outline-offset: -2px !important;
+}
+
+#vitrina-bookmarks-add-row[disabled="true"] {
+  opacity: 0.4 !important;
+}
+
+#PlacesToolbar:has(> #PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) > #OtherBookmarks {
+  position: static !important;
+  flex: 0 0 var(--vitrina-bookmark-cell-width) !important;
+  order: 2 !important;
+  inset: auto !important;
+  box-sizing: border-box !important;
+  width: var(--vitrina-bookmark-cell-width) !important;
+  min-width: 0 !important;
+  height: var(--vitrina-bookmark-row-height) !important;
+  margin: 0 !important;
+}
+
+#PlacesToolbar:has(> #PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) > #PlacesChevron {
+  display: none !important;
+}
+
+/* A painted track is not a grid child and cannot steal drops or add columns. */
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-row] {
+  background-image: linear-gradient(rgb(128 128 128 / 20%), rgb(128 128 128 / 20%)) !important;
+  background-size: 100% var(--vitrina-bookmark-row-height) !important;
+  background-position: left calc(var(--vitrina-bookmark-drop-row) * var(--vitrina-bookmark-row-height)) !important;
+  background-repeat: no-repeat !important;
+  background-attachment: local !important;
+}

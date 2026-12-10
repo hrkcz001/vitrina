@@ -14,19 +14,73 @@ rearranges native toolbar widgets.
 > are enabled by policy. Install it on Developer Edition as an unsigned
 > extension (see below).
 
-## Install
+## Install with Scoop
 
-Vitrina ships as a plain, unsigned `.xpi` — no store, no scoop, no build step.
+```powershell
+scoop bucket add versions
+scoop bucket add hrkcz001 https://github.com/hrkcz001/scoop_bucket
+scoop install hrkcz001/vitrina
+vitrina status
+```
 
-1. Download the xpi from the [latest release](https://github.com/hrkcz001/vitrina/releases).
-2. Set these prefs in `<profile>/user.js`:
-   ```
-   user_pref("xpinstall.signatures.required", false);
-   user_pref("extensions.experiments.enabled", true);
-   ```
-3. In Firefox Developer Edition open `about:addons` → gear →
-   "Install Add-on From File…" and pick the xpi (or drag-drop it onto the window).
-4. Restart Firefox Developer Edition.
+The package depends on `versions/firefox-developer`. Plain installation and
+updates do not close Firefox or modify its profile or security preferences.
+They install the payload, CLI and Start Menu shortcut only.
+
+Close Firefox Developer Edition, then explicitly deploy:
+
+```powershell
+vitrina repair
+vitrina launch
+```
+
+The target is the existing `<ScoopRoot>/persist/firefox-developer/profile`.
+Repair preserves unrelated files and policies, configures the existing
+profile and enterprise policy, permits unsigned experiments for this Developer
+Edition installation, disables Firefox's internal updater through
+`DisableAppUpdate`, and force-installs Vitrina from its stable local Scoop
+package path. It does not pre-copy an XPI into the Firefox profile. Do not use
+this installation for untrusted experiment extensions.
+
+The helper refuses to modify a running or locked profile. `vitrina status` is
+read-only and reports hashes and pending repair. `vitrina launch` starts an
+already repaired deployment and refuses to launch when repair is pending.
+Firefox must be closed before either action. No autostart is installed.
+
+## Update and remove
+
+Do not put Firefox or Vitrina on Scoop hold. Close Firefox and run:
+
+```powershell
+scoop update
+scoop update firefox-developer vitrina
+vitrina repair
+vitrina launch
+```
+
+The persisted `distribution/policies.json` survives Firefox package upgrades.
+After restarting, `about:policies` must show `DisableAppUpdate: true`.
+`about:config` preferences alone are not a reliable updater lock. Scoop can
+still replace the browser package. The current release is tested with
+Firefox Developer Edition 162.0b5.
+
+With Firefox closed, `scoop uninstall vitrina` detaches Vitrina's managed XPI
+and force-install rule. It does not uninstall Firefox, purge its profile,
+remove bookmarks or extension settings, or re-enable Firefox self-updates.
+The experiment preferences remain unchanged; review them explicitly when
+stopping use of experiment extensions. Vitrina purge also preserves the
+Firefox-owned profile.
+
+## Manual XPI installation
+
+1. Download `vitrina.xpi` from the [latest release](https://github.com/hrkcz001/vitrina/releases).
+2. In Firefox Developer Edition set `xpinstall.signatures.required` to `false`
+   and `extensions.experiments.enabled` to `true`.
+3. In `about:addons`, use the gear menu and `Install Add-on From File`.
+4. Choose the XPI and restart Firefox Developer Edition.
+
+Manual installation does not configure policy or disable Firefox updates.
+Never copy an XPI over a running profile's locked extension file.
 
 ## Features
 
@@ -57,6 +111,10 @@ docs/PLAN.md         phased execution plan
 
 See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the phased refactor plan
 (bug fixes → theme system with per-theme CSS + optional settings schema).
+
+## Author
+
+Hermes Agent, maintained by Andrej Morozov.
 
 ## License
 

@@ -1,0 +1,55 @@
+/* Shared by every theme. The flight is a root child, never a toolbar child:
+ * the native flyout and navigator-toolbox both clip their descendants.
+ */
+.vitrina-download-flight {
+  position: fixed !important;
+  display: block !important;
+  width: 28px;
+  height: 28px;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  pointer-events: none !important;
+  user-select: none !important;
+  z-index: 2147483647 !important;
+  color: var(--toolbarbutton-icon-fill-attention, var(--toolbar-color, #fff));
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 45%));
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+.vitrina-download-flight > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+  pointer-events: none !important;
+}
+
+/* A separate status dot leaves Firefox's app-menu badge untouched. State and
+ * percentage are copied from the real downloads indicator, not recomputed.
+ */
+#PanelUI-menu-button[data-vitrina-download-progress] > .toolbarbutton-badge-stack::after,
+#PanelUI-menu-button[data-vitrina-download-attention] > .toolbarbutton-badge-stack::after {
+  content: "";
+  position: absolute;
+  inset-block-end: -2px;
+  inset-inline-end: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--toolbarbutton-icon-fill-attention, #00b3f4);
+  box-shadow: 0 0 0 1px var(--toolbar-bgcolor, #242427);
+  pointer-events: none !important;
+}
+#PanelUI-menu-button[data-vitrina-download-progress] > .toolbarbutton-badge-stack::after {
+  background: conic-gradient(var(--toolbarbutton-icon-fill-attention, #00b3f4) var(--vitrina-download-progress, 0%), rgb(160 160 170 / 45%) 0);
+}
+#PanelUI-menu-button[data-vitrina-download-attention="warning"] > .toolbarbutton-badge-stack::after {
+  background: var(--icon-color-warning, #ffa436);
+}
+#PanelUI-menu-button[data-vitrina-download-attention="severe"] > .toolbarbutton-badge-stack::after {
+  background: var(--icon-color-critical, #ff5e5e);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vitrina-download-flight { display: none !important; }
+}

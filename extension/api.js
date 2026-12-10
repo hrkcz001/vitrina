@@ -23,7 +23,7 @@ const DEFAULT_ACCENT = "#1c1c22";
 // Widget ids that Vitrina relocates. Kept in one place so ensureWidgets and
 // setupMenus never drift apart.
 const LEFT_WIDGET_IDS = ["stop-reload-button", "back-button", "forward-button", "developer-button"];
-const RIGHT_WIDGET_IDS = ["firefox-view-button", "unified-extensions-button"];
+const RIGHT_WIDGET_IDS = ["firefox-view-button", "downloads-button", "unified-extensions-button"];
 const ALL_MANAGED_WIDGET_IDS = [...LEFT_WIDGET_IDS, ...RIGHT_WIDGET_IDS];
 
 // IDs of the container elements Vitrina injects; a managed widget is
@@ -93,6 +93,15 @@ function cssPx(win, prop, fallback) {
   }
 }
 
+function restoreMovedWidgets(moved) {
+  // Restore dependencies first: a remembered next sibling may itself have
+  // moved into a flyout. An invalid insertBefore reference aborts all cleanup.
+  for (const { el, parent, next } of [...moved].reverse()) {
+    el.removeAttribute("data-vitrina-moved");
+    if (parent) parent.insertBefore(el, next?.parentNode === parent ? next : null);
+  }
+}
+
 this.vitrina = class extends ExtensionAPI {
   getAPI(_context) {
     // getAPI is called per context (background, popup), so all state lives
@@ -112,7 +121,6 @@ this.vitrina = class extends ExtensionAPI {
       this.applyTheme(theme);
       return;
     }
-    this.started = true;
     this.theme = THEMES[theme] ? theme : DEFAULT_THEME;
     this.windows = new Map();
 
@@ -122,21 +130,40 @@ this.vitrina = class extends ExtensionAPI {
     const manifestURI = Services.io.newURI("manifest.json", null, this.extension.rootURI);
     this.chromeHandle = aomStartup.registerChrome(manifestURI, [
       ["content", "vitrina", "themes/"],
+      ["content", "vitrina-modules", "./"],
     ]);
+    try {
+      this.companions = { Services, ChromeUtils, console };
+      for (const file of ["bookmarks.js", "downloads.js"]) {
+        Services.scriptloader.loadSubScript(`chrome://vitrina-modules/content/${file}`, this.companions);
+      }
+    } catch (error) {
+      this.chromeHandle.destruct();
+      this.chromeHandle = null;
+      this.companions = null;
+      throw error;
+    }
+    this.started = true;
 
+    // Observe before enumerating: a slow or broken window must not stop later
+    // browser windows from receiving the interface.
+    this.windowObserver = win => {
+      try {
+        this.setupWindow(win);
+      } catch (error) {
+        console.error("[Vitrina] window setup failed:", error);
+      }
+    };
+    Services.obs.addObserver(this.windowObserver, "browser-delayed-startup-finished");
     for (const win of Services.wm.getEnumerator("navigator:browser")) {
       if (win.gBrowserInit?.delayedStartupFinished) {
-        this.setupWindow(win);
+        this.windowObserver(win);
       }
     }
-
-    // New windows: fires once gBrowser and the tabs are ready.
-    this.windowObserver = win => this.setupWindow(win);
-    Services.obs.addObserver(this.windowObserver, "browser-delayed-startup-finished");
   }
 
   sheetURL(theme) {
-    return `chrome://vitrina/content/${THEMES[theme]}`;
+    return `chrome://vitrina/content/${THEMES[theme]}?v=${encodeURIComponent(this.extension.manifest.version)}`;
   }
 
   /*
@@ -154,6 +181,29 @@ this.vitrina = class extends ExtensionAPI {
       utils.removeSheetUsingURIString(state.sheet, utils.USER_SHEET);
       utils.loadSheetUsingURIString(url, utils.USER_SHEET);
       state.sheet = url;
+    }
+  }
+
+  repairWindow(win) {
+    if (win.closed) return;
+    const state = this.windows.get(win);
+    if (!state) {
+      this.setupWindow(win);
+      return;
+    }
+    const doc = win.document;
+    if (MANAGED_CONTAINERS.some(id => !doc.getElementById(id)?.isConnected)) {
+      state.cleanup();
+      this.windows.delete(win);
+      this.setupWindow(win);
+      return;
+    }
+    const marker = win.getComputedStyle(doc.documentElement)
+      .getPropertyValue("--vitrina-theme").trim();
+    if (marker !== this.theme) {
+      const utils = win.windowUtils;
+      try { utils.removeSheetUsingURIString(state.sheet, utils.USER_SHEET); } catch (_) {}
+      utils.loadSheetUsingURIString(state.sheet, utils.USER_SHEET);
     }
   }
 
@@ -300,6 +350,8 @@ this.vitrina = class extends ExtensionAPI {
     // Set while the gear programmatically opens the native app menu, so the
     // hamburger-click suppressor lets that click through.
     let openingAppMenu = false;
+    let settingsOpenTimer = null;
+    let disposed = false;
     const settingsBtn = doc.createXULElement ? doc.createXULElement("toolbarbutton") : doc.createElement("button");
     settingsBtn.id = "min-settings-btn";
     settingsBtn.className = "toolbarbutton-1";
@@ -319,7 +371,13 @@ this.vitrina = class extends ExtensionAPI {
       // popup down. Reveal the anchor for the duration of the popup (cleared on
       // popuphidden below), then open it after the current click settles.
       doc.documentElement.setAttribute("panelui-anchor", "true");
-      win.setTimeout(() => {
+      if (settingsOpenTimer !== null) win.clearTimeout(settingsOpenTimer);
+      settingsOpenTimer = win.setTimeout(() => {
+        settingsOpenTimer = null;
+        if (disposed) {
+          doc.documentElement.removeAttribute("panelui-anchor");
+          return;
+        }
         if (win.PanelUI && typeof win.PanelUI.show === "function") {
           win.PanelUI.show();
           return;
@@ -418,6 +476,7 @@ this.vitrina = class extends ExtensionAPI {
 
     // 3. CLOSE ON CLICK OUTSIDE (a click on the menu buttons does NOT close it!)
     const onDocClick = e => {
+      if (e.target.closest?.("#downloadsPanel")) return;
       if (e.target.closest?.(".searchmode-switcher-panel, #searchmode-switcher-popup, .searchmode-switcher, #urlbar, .urlbarView, #urlbar-container")) {
         return;
       }
@@ -438,6 +497,8 @@ this.vitrina = class extends ExtensionAPI {
 
     // 4. CLOSE WHEN THE CURSOR MOVES FAR AWAY
     const onDocMouseMove = e => {
+      const downloadsState = doc.getElementById("downloadsPanel")?.state;
+      if (downloadsState === "open" || downloadsState === "showing") return;
       const isLeftOpen = !this.alwaysShowLeft && controlBox.classList.contains("nav-open");
       const isRightOpen = !this.alwaysShowRight && rightOpen;
       if (!isLeftOpen && !isRightOpen) return;
@@ -480,6 +541,7 @@ this.vitrina = class extends ExtensionAPI {
     const movedPinned = [];
     const movedPinnedSet = new Set();
     const updatePinnedExtensions = () => {
+      if (disposed) return;
       const target = doc.getElementById("nav-bar-customization-target");
       if (!target) return;
 
@@ -508,7 +570,7 @@ this.vitrina = class extends ExtensionAPI {
       }
     };
 
-    win.setTimeout(updatePinnedExtensions, 300);
+    const pinnedUpdateTimer = win.setTimeout(updatePinnedExtensions, 300);
 
     const navTarget = doc.getElementById("nav-bar-customization-target");
     let extObserver = null;
@@ -518,6 +580,7 @@ this.vitrina = class extends ExtensionAPI {
     }
 
     const updateMenuOptions = (alwaysLeft, alwaysRight) => {
+      if (disposed) return;
       if (alwaysLeft) {
         controlBox.classList.add("nav-open");
         doc.documentElement.setAttribute("left-menu-open", "true");
@@ -542,6 +605,13 @@ this.vitrina = class extends ExtensionAPI {
 
     return {
       cleanup: () => {
+        if (disposed) return;
+        disposed = true;
+        if (settingsOpenTimer !== null) {
+          win.clearTimeout(settingsOpenTimer);
+          settingsOpenTimer = null;
+        }
+        win.clearTimeout(pinnedUpdateTimer);
         extObserver?.disconnect();
         doc.removeEventListener("click", onDocClick, true);
         doc.removeEventListener("mousemove", onDocMouseMove);
@@ -552,18 +622,7 @@ this.vitrina = class extends ExtensionAPI {
         panelBtn?.removeEventListener("click", onPanelBtnClick, true);
         appPopup?.removeEventListener("popuphidden", onPopupHidden);
 
-        for (const { el, parent, next } of movedLeft) {
-          el.removeAttribute("data-vitrina-moved");
-          if (parent) parent.insertBefore(el, next);
-        }
-        for (const { el, parent, next } of movedRight) {
-          el.removeAttribute("data-vitrina-moved");
-          if (parent) parent.insertBefore(el, next);
-        }
-        for (const { el, parent, next } of movedPinned) {
-          el.removeAttribute("data-vitrina-moved");
-          if (parent) parent.insertBefore(el, next);
-        }
+        restoreMovedWidgets([...movedLeft, ...movedRight, ...movedPinned]);
 
         // Remove the flyout-open class the right flyout may have left behind (P1.2).
         panelBtn?.classList.remove("flyout-open");
@@ -576,6 +635,7 @@ this.vitrina = class extends ExtensionAPI {
         doc.documentElement.removeAttribute("left-menu-open");
         doc.documentElement.removeAttribute("right-menu-open");
         doc.documentElement.removeAttribute("has-pinned-extensions");
+        doc.documentElement.removeAttribute("panelui-anchor");
         doc.documentElement.style.removeProperty("--pinned-extensions-width");
       },
       updateMenuOptions,
@@ -590,8 +650,36 @@ this.vitrina = class extends ExtensionAPI {
     const { cleanup: removeMenus, updateMenuOptions } = this.setupMenus(win);
     const utils = win.windowUtils;
     const strip = win.gBrowser.tabContainer;
-    const state = { sheet: this.sheetURL(this.theme), updateMenuOptions };
-    utils.loadSheetUsingURIString(state.sheet, utils.USER_SHEET);
+    const companionSheets = [
+      `chrome://vitrina/content/bookmarks.css?v=${encodeURIComponent(this.extension.manifest.version)}`,
+      `chrome://vitrina/content/downloads.css?v=${encodeURIComponent(this.extension.manifest.version)}`,
+    ];
+    const companionCleanups = [];
+    const state = { sheet: this.sheetURL(this.theme), companionSheets, updateMenuOptions };
+    const cleanupCompanions = () => {
+      for (const cleanup of companionCleanups.splice(0).reverse()) {
+        try { cleanup?.(); } catch (error) {
+          console.error("[Vitrina] companion cleanup failed:", error);
+        }
+      }
+    };
+    try {
+      utils.loadSheetUsingURIString(state.sheet, utils.USER_SHEET);
+      for (const sheet of companionSheets) {
+        utils.loadSheetUsingURIString(sheet, utils.USER_SHEET);
+      }
+      companionCleanups.push(this.companions.VitrinaBookmarks.setup(win));
+      companionCleanups.push(this.companions.VitrinaDownloads.setup(win, {
+        isOpen: () => win.document.documentElement.getAttribute("right-menu-open") === "true",
+      }));
+    } catch (error) {
+      cleanupCompanions();
+      for (const sheet of [state.sheet, ...companionSheets].reverse()) {
+        try { utils.removeSheetUsingURIString(sheet, utils.USER_SHEET); } catch (_) {}
+      }
+      removeMenus();
+      throw error;
+    }
     if (this.alwaysShowLeft || this.alwaysShowRight) {
       updateMenuOptions(this.alwaysShowLeft, this.alwaysShowRight);
     }
@@ -628,7 +716,18 @@ this.vitrina = class extends ExtensionAPI {
       QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
     };
 
-    const onUnload = () => this.windows.delete(win);
+    const onUnload = () => {
+      state.cleanup();
+      this.windows.delete(win);
+    };
+    const onRepair = event => {
+      if (event.type === "focus" && event.target !== win) return;
+      try { this.repairWindow(win); } catch (error) {
+        console.error("[Vitrina] window repair failed:", error);
+      }
+    };
+    win.addEventListener("focus", onRepair);
+    win.addEventListener("aftercustomization", onRepair);
 
     strip.addEventListener("mousedown", onMouseDown, true);
     strip.addEventListener("click", onClick);
@@ -636,14 +735,22 @@ this.vitrina = class extends ExtensionAPI {
     win.gBrowser.addProgressListener(progressListener);
     win.addEventListener("unload", onUnload, { once: true });
 
+    let cleaned = false;
     state.cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      cleanupCompanions();
       removeMenus();
+      win.removeEventListener("focus", onRepair);
+      win.removeEventListener("aftercustomization", onRepair);
       strip.removeEventListener("mousedown", onMouseDown, true);
       strip.removeEventListener("click", onClick);
       strip.removeEventListener("TabSelect", onTabSelect);
       win.gBrowser.removeProgressListener(progressListener);
       win.removeEventListener("unload", onUnload);
-      utils.removeSheetUsingURIString(state.sheet, utils.USER_SHEET);
+      for (const sheet of [state.sheet, ...state.companionSheets]) {
+        try { utils.removeSheetUsingURIString(sheet, utils.USER_SHEET); } catch (_) {}
+      }
       win.document.documentElement.style.removeProperty("--site-accent");
     };
 
@@ -660,6 +767,9 @@ this.vitrina = class extends ExtensionAPI {
       return;
     }
     const win = nativeTab.ownerGlobal;
+    if (!win) {
+      return;
+    }
     const valid = color && color.length < 64 && win.CSS.supports("color", color);
     nativeTab._vitrinaColor = valid ? color : "";
     // Remember the domain so a stale color is not applied on navigation.

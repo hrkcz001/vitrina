@@ -1,8 +1,8 @@
 # Vitrina — Detailed Execution Plan
 
 Goal: take the current state (themes renamed to ink/gloss, repo vitrina,
-releases vX.Y.Z-vitrina; distributed as a plain unsigned extension — no scoop)
-to a clean, theme-system
+release v1.2.0-vitrina; distributed as a plain unsigned extension and through
+Scoop with explicit policy-only deployment) to a clean, theme-system
 architecture that can be implemented by a weaker model step by step.
 Every task below is self-contained; do them in order. After each task: run
 `pwsh -File build.ps1 -Install` (Firefox must be closed), restart Firefox Dev,
@@ -31,10 +31,12 @@ Rationale: it is a byte-identical duplicate of the old ink theme; legacy
 stylesheet pref is off so it is inert, but it confuses debugging.
 Verify: file absent; extension still renders after Firefox restart.
 
-### P0.2 [OBSOLETE] Scoop manifest autoupdate URL
-Superseded: scoop distribution was dropped entirely. Vitrina is now installed
-only as a plain unsigned extension (see README/ANALYSIS). The `personal` bucket
-manifest was removed. Kept here for history only.
+### P0.2 [DONE] Scoop manifest and explicit deployment contract
+Scoop distribution is active. Installation and updates are inspect/report-only;
+`vitrina repair` explicitly configures the existing Firefox profile and stable
+package policy source without pre-copying an XPI into the profile. The internal
+Firefox updater is disabled by enterprise policy, while Scoop updates remain
+allowed.
 
 ### P0.3 [DONE] Translate all comments to English
 Files with Russian comments: `extension/api.js` (29 lines), `background.js` (1),
@@ -271,8 +273,7 @@ both menus, pinned deck, bookmarks wrap.
   extensions 0/1/3 x about:home / github / youtube / yandex (theme-color).
 - Git workflow for the weak model: one commit per P-task, message
   `P1.3: <summary>`. Push after each phase. Releases: after Phase 2 tag
-  `v1.2.0-vitrina` and attach the xpi (installed as a plain unsigned
-  extension; scoop is no longer used).
+  `v1.2.0-vitrina` and attach the XPI plus the verified Scoop archive.
 
 ## Quick smoke test script (manual, after any change)
 1. `./build.sh --install`

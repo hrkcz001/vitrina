@@ -4,3 +4,8 @@
 
 # Hermes local plans/scratch (never ship)
 .hermes/
+
+# Local audit evidence and generated Python bytecode
+.unslop-anything/
+__pycache__/
+*.py[cod]
