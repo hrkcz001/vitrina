@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html data-vitrina-popup-ready="false">
 <head>
   <meta charset="utf-8">
   <style>
@@ -83,20 +83,21 @@
 </head>
 <body>
   <div class="title">Vitrina <span class="badge">Theme</span></div>
-  <button id="theme-ink" class="btn active">Ink</button>
-  <button id="theme-gloss" class="btn">Gloss</button>
+  <button id="theme-ink" class="btn" disabled>Ink</button>
+  <button id="theme-gloss" class="btn" disabled>Gloss</button>
   <div class="desc">Clicking the active tab opens the URL bar. The accent color follows the site.</div>
 
   <div class="divider"></div>
   <label class="toggle-row">
-    <input type="checkbox" id="always-show-left">
+    <input type="checkbox" id="always-show-left" disabled>
     <span>Always show left menu</span>
   </label>
   <label class="toggle-row">
-    <input type="checkbox" id="always-show-right">
+    <input type="checkbox" id="always-show-right" disabled>
     <span>Always show right menu</span>
   </label>
 
+  <div id="popup-status" class="desc" role="status" aria-live="polite" hidden></div>
   <script src="popup.js"></script>
 </body>
 </html>

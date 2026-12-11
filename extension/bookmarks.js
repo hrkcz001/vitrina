@@ -7,7 +7,9 @@
  * cleanup. VitrinaBookmarks.getState(win) -> detached snapshot or null.
  *
  * Profile preference: extensions.vitrina.bookmarks.rows stores JSON:
- * { version: 1, rowCount: 2, rows: { "bookmarkGUID": zeroBasedRow } }.
+ * { version: 1, rowCount: 2, rows: { "bookmarkGUID": zeroBasedRow },
+ *   columns: { "bookmarkGUID": zeroBasedColumn } }.
+ * columns is optional for compatibility with the original packed layout.
  * Valid bookmark GUIDs are exactly 12 URL-safe characters. Rows are bounded
  * to 1..12, with two rows by default. Missing GUIDs belong to row zero; positions are never identities.
  * Layout and cross-row local moves never create folders or reorder Places.
@@ -17,10 +19,10 @@
 var VitrinaBookmarks = (() => {
   const windows = new WeakMap();
   const PREF = "extensions.vitrina.bookmarks.rows";
-  const MIN_ROWS = 1, DEFAULT_ROWS = 2, MAX_ROWS = 12, MAX_ENTRIES = 10000;
+  const MIN_ROWS = 1, DEFAULT_ROWS = 2, MAX_ROWS = 12, MAX_ENTRIES = 10000, MAX_COLUMNS = 20000;
   const isGuid = guid => typeof guid === "string" && /^[A-Za-z0-9_-]{12}$/.test(guid);
   function readState() {
-    const state = { version: 1, rowCount: DEFAULT_ROWS, rows: Object.create(null) };
+    const state = { version: 1, rowCount: DEFAULT_ROWS, rows: Object.create(null), columns: Object.create(null) };
     try {
       const raw = Services.prefs.getStringPref(PREF, "");
       if (raw.length > 1024 * 1024) return state;
@@ -28,8 +30,13 @@ var VitrinaBookmarks = (() => {
       if (!value || value.version !== 1) return state;
       if (Number.isInteger(value.rowCount)) state.rowCount = Math.max(MIN_ROWS, Math.min(MAX_ROWS, value.rowCount));
       if (value.rows && typeof value.rows === "object" && !Array.isArray(value.rows)) {
-        for (const [guid, row] of Object.entries(value.rows).slice(0, MAX_ENTRIES)) {
+        for (const [guid, row] of Object.entries(value.rows)) {
           if (isGuid(guid) && Number.isInteger(row)) state.rows[guid] = Math.max(0, Math.min(state.rowCount - 1, row));
+        }
+      }
+      if (value.columns && typeof value.columns === "object" && !Array.isArray(value.columns)) {
+        for (const [guid, column] of Object.entries(value.columns)) {
+          if (isGuid(guid) && Number.isInteger(column) && column >= 0 && column < MAX_COLUMNS) state.columns[guid] = column;
         }
       }
     } catch { /* Missing or invalid data uses safe defaults without rewriting it. */ }
@@ -89,7 +96,7 @@ var VitrinaBookmarks = (() => {
       const occupied = occupiedRows();
       if (!occupied || state.rowCount <= MIN_ROWS || row >= state.rowCount || occupied.has(row)) return;
       for (const [guid, assigned] of Object.entries(state.rows)) {
-        if (assigned === row) delete state.rows[guid];
+        if (assigned === row) { delete state.rows[guid]; delete state.columns[guid]; }
         else if (assigned > row) state.rows[guid]--;
       }
       state.rowCount--;
@@ -103,12 +110,14 @@ var VitrinaBookmarks = (() => {
       style(items, "--vitrina-bookmark-rows", String(state.rowCount));
       style(controls, "--vitrina-bookmark-rows", String(state.rowCount));
       style(plus, "--vitrina-bookmark-rows", String(state.rowCount));
-      const columns = Array(state.rowCount).fill(0);
+      const cells = layout();
       for (const item of items.children) {
         if (!item._placesNode) continue;
-        const row = state.rows[item._placesNode.bookmarkGuid] || 0;
+        const cell = cells.get(guidOf(item));
+        if (!cell) continue;
+        const { row, column } = cell;
         style(item, "grid-row", String(row + 1), "important");
-        style(item, "grid-column", String(++columns[row]), "important");
+        style(item, "grid-column", String(column + 1), "important");
         // Native Places overflow assumes one row and strips icons past its edge.
         style(item, "visibility", "visible", "important");
         const icon = item._placesNode.icon;
@@ -131,6 +140,29 @@ var VitrinaBookmarks = (() => {
     const places = doc.getElementById("PlacesToolbar");
     const getView = () => doc.getElementById("personal-bookmarks")?._placesView || places?._placesView;
     const guidOf = item => item?._placesNode?.bookmarkGuid;
+    function nativeGuids() {
+      const root = getView()?._resultNode;
+      if (!root) return [...items.children].map(guidOf).filter(isGuid);
+      return Array.from({ length: root.childCount }, (_, i) => root.getChild(i).bookmarkGuid).filter(isGuid);
+    }
+    function layout() {
+      const guids = nativeGuids(), cells = new Map(), occupied = Array.from({ length: state.rowCount }, () => new Set());
+      const reserve = (guid, column) => {
+        const row = state.rows[guid] || 0;
+        if (occupied[row].has(column)) return;
+        occupied[row].add(column); cells.set(guid, { row, column });
+      };
+      // Explicit positions win over legacy packed items. Duplicate/corrupt cells
+      // fall back deterministically without overwriting the stored preference.
+      for (const guid of guids) if (Number.isInteger(state.columns[guid])) reserve(guid, state.columns[guid]);
+      const next = Array(state.rowCount).fill(0);
+      for (const guid of guids) if (!cells.has(guid)) {
+        const row = state.rows[guid] || 0;
+        while (occupied[row].has(next[row])) next[row]++;
+        reserve(guid, next[row]++);
+      }
+      return cells;
+    }
     function completeNativeItems() {
       const view = getView();
       if (pendingBuild || !view?._resultNode || view._rootElt !== items || items.children.length === view._resultNode.childCount) return;
@@ -161,18 +193,30 @@ var VitrinaBookmarks = (() => {
       const row = Math.floor((y - rect.top + (items.scrollTop || 0)) / rowHeight);
       if (row < 0 || row >= state.rowCount) return null;
       const rtl = computed.direction === "rtl";
-      const children = [...items.children];
+      const cellWidth = parseFloat(computed.getPropertyValue("--vitrina-bookmark-cell-width"));
+      if (!(cellWidth > 0)) return null;
+      const inline = rtl ? rect.right - x - (items.scrollLeft || 0) : x - rect.left + (items.scrollLeft || 0);
+      const column = Math.floor(inline / cellWidth);
+      if (column < 0 || column >= MAX_COLUMNS) return null;
+      const cells = layout(), order = nativeGuids();
+      const rowCells = [...cells].filter(([, cell]) => cell.row === row).sort((a, b) => a[1].column - b[1].column);
+      const occupied = rowCells.find(([, cell]) => cell.column === column);
+      const anchorGuid = occupied?.[0];
+      const after = !!occupied && inline / cellWidth - column >= .5;
+      const mode = occupied ? "insert" : "cell";
+      const boundary = occupied ? column + Number(after) : column;
       let index = -1, folder = null;
-      const rowItems = children.filter(item => isGuid(guidOf(item)) && (state.rows[guidOf(item)] || 0) === row);
-      for (const item of rowItems) {
-        const r = item.getBoundingClientRect();
-        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom && win.PlacesUtils.nodeIsFolderOrShortcut(item._placesNode) && !win.PlacesUIUtils.isFolderReadOnly(item._placesNode) && x > r.left + r.width * .25 && x < r.right - r.width * .25) {
-          folder = item; break;
-        }
-        if (rtl ? x > (r.left + r.right) / 2 : x < (r.left + r.right) / 2) { index = children.indexOf(item); break; }
-        index = children.indexOf(item) + 1;
+      if (occupied) {
+        index = order.indexOf(anchorGuid) + Number(after);
+        const item = [...items.children].find(item => guidOf(item) === anchorGuid);
+        const r = item?.getBoundingClientRect();
+        if (r && win.PlacesUtils.nodeIsFolderOrShortcut(item._placesNode) && !win.PlacesUIUtils.isFolderReadOnly(item._placesNode) && x > r.left + r.width * .25 && x < r.right - r.width * .25) folder = item;
+      } else {
+        const next = rowCells.find(([, cell]) => cell.column > column);
+        if (next) index = order.indexOf(next[0]);
+        else if (rowCells.length) index = order.indexOf(rowCells.at(-1)[0]) + 1;
       }
-      return { row, index, folder };
+      return { row, column: boundary, index, folder, mode, anchorGuid, after };
     }
     function insertionPoint(hit) {
       return new win.PlacesInsertionPoint({ parentGuid: win.PlacesUtils.bookmarks.toolbarGuid, index: hit.index, orientation: -1 });
@@ -195,15 +239,68 @@ var VitrinaBookmarks = (() => {
           if (getView()._dropIndicator) getView()._dropIndicator.collapsed = true;
           consume(event);
           items.setAttribute("data-vitrina-drop-row", String(hit.row));
+          items.setAttribute("data-vitrina-drop-column", String(hit.column));
+          items.setAttribute("data-vitrina-drop-mode", hit.mode);
           style(items, "--vitrina-bookmark-drop-row", String(hit.row));
+          style(items, "--vitrina-bookmark-drop-column", String(hit.column));
         } else event.stopImmediatePropagation();
       } catch (error) { event.stopImmediatePropagation(); console.error("[Vitrina] Bookmark drag rejected:", error); }
     }
-    function clearDrag() { items.removeAttribute("data-vitrina-drop-row"); }
-    function assignRows(guids, row) {
+    function clearDrag() {
+      items.removeAttribute("data-vitrina-drop-row");
+      items.removeAttribute("data-vitrina-drop-column");
+      items.removeAttribute("data-vitrina-drop-mode");
+    }
+    function assignRows(guids, hit, previousCells = new Map()) {
       if (disposed) return;
       state = readState();
-      for (const guid of guids) if (isGuid(guid)) state.rows[guid] = Math.min(row, state.rowCount - 1);
+      const row = Math.min(hit.row, state.rowCount - 1);
+      let column = hit.column;
+      const moving = [...new Set(guids.filter(isGuid))];
+      if (!moving.length || column + moving.length > MAX_COLUMNS) return;
+      const cells = layout();
+      // Native insertion can temporarily pack a new item into row zero before
+      // transaction completion. Preserve previously painted legacy cells.
+      for (const [guid, cell] of previousCells) {
+        if (!Number.isInteger(state.columns[guid]) && cells.get(guid)?.row === cell.row) cells.set(guid, cell);
+      }
+      if (hit.mode === "insert" && moving.includes(hit.anchorGuid)) return;
+      const slots = new Map([...cells].filter(([, cell]) => cell.row === row).map(([guid, cell]) => [cell.column, guid]));
+      // Close only a same-row source's contiguous run. Sparse gaps and other
+      // rows remain explicit positions, rather than being globally repacked.
+      const sources = moving.slice().sort((a, b) => (cells.get(a)?.column || 0) - (cells.get(b)?.column || 0));
+      for (const guid of sources) {
+        const source = cells.get(guid);
+        cells.delete(guid);
+        if (source?.row !== row) continue;
+        slots.delete(source.column);
+        if (hit.mode !== "insert" || !previousCells.has(guid)) continue;
+        let free = source.column;
+        while (slots.has(free + 1)) {
+          const shifted = slots.get(free + 1);
+          slots.delete(free + 1); slots.set(free, shifted);
+          cells.set(shifted, { row, column: free++ });
+        }
+      }
+      if (hit.mode === "insert") {
+        const anchor = cells.get(hit.anchorGuid);
+        if (!anchor || anchor.row !== row) return;
+        column = anchor.column + Number(hit.after);
+      }
+      // Insert a block and shift the colliding suffix in order, stopping at a
+      // gap. Never send just the first occupant past its neighbors or wrap.
+      let next = column + moving.length;
+      for (const [guid, cell] of [...cells].filter(([, cell]) => cell.row === row && cell.column >= column).sort((a, b) => a[1].column - b[1].column)) {
+        if (cell.column >= next) break;
+        if (next >= MAX_COLUMNS) return;
+        cells.set(guid, { row, column: next++ });
+      }
+      moving.forEach((guid, i) => cells.set(guid, { row, column: column + i }));
+      state.columns = Object.create(null);
+      for (const [guid, cell] of cells) {
+        state.columns[guid] = cell.column;
+        if (moving.includes(guid)) state.rows[guid] = cell.row;
+      }
       Services.prefs.setStringPref(PREF, JSON.stringify(state));
       render();
     }
@@ -215,6 +312,7 @@ var VitrinaBookmarks = (() => {
       try {
         if (!accept(event, hit)) return;
         event.preventDefault();
+        const previousCells = layout();
         const dt = event.dataTransfer, helper = win.PlacesControllerDragHelper;
         const nodes = [], duplicates = new Map();
         let internal = true;
@@ -244,25 +342,37 @@ var VitrinaBookmarks = (() => {
         if (!internal && hasBookmarklet) {
           if (nodes.length !== 1 || dt.mozItemCount !== 1) return;
           Promise.resolve(helper.onDrop(insertionPoint(hit), dt, {
-            selectItems: guids => assignRows(guids, hit.row),
+            selectItems: guids => assignRows(guids, hit, previousCells),
           })).catch(error => console.error("[Vitrina] Bookmark drop failed:", error));
           return;
         }
         const guids = nodes.map(node => node.itemGuid);
-        const nativeGuids = new Set([...items.children].map(guidOf));
+        const localGuids = new Set(nativeGuids());
         const sameSession = nodes.every(node => node.instanceId === win.PlacesUtils.instanceId);
-        if (internal && sameSession && dt.dropEffect === "move" && guids.length && guids.every(guid => nativeGuids.has(guid)) && guids.some(guid => (state.rows[guid] || 0) !== hit.row)) {
-          assignRows(guids, hit.row);
+        if (internal && sameSession && dt.dropEffect === "move" && guids.length && guids.every(guid => localGuids.has(guid)) && guids.some(guid => (state.rows[guid] || 0) !== hit.row)) {
+          assignRows(guids, hit, previousCells);
         } else {
           // Native onDrop() discards transaction GUIDs in Firefox 162. Use its
           // native transaction layer to retain exact created/copied identities.
           Promise.resolve(win.PlacesUIUtils.handleTransferItems(nodes, insertionPoint(hit), ["copy", "link"].includes(dt.dropEffect), getView()))
-            .then(guids => { if (guids?.length) assignRows(guids, hit.row); })
+            .then(guids => { if (guids?.length) assignRows(guids, hit, previousCells); })
             .catch(error => console.error("[Vitrina] Bookmark drop failed:", error));
         }
       } catch (error) { console.error("[Vitrina] Bookmark drop failed:", error); }
       finally { getView()?._cleanupDragDetails?.(); }
     }
+    function suppressTooltip(event) {
+      // bhTooltip inherits from PersonalToolbar: removing title/tooltiptext from
+      // its buttons cannot suppress this shared native URL/title popup.
+      if (event.target?.localName !== "tooltip") return;
+      let node = event.target.triggerNode;
+      while (node && node.parentNode !== items) {
+        if (node.localName === "menupopup") return;
+        node = node.parentNode;
+      }
+      if (node?._placesNode) event.preventDefault();
+    }
+    doc.addEventListener("popupshowing", suppressTooltip, true);
     toolbar.addEventListener("dragover", dragover, true);
     toolbar.addEventListener("drop", drop, true);
     toolbar.addEventListener("dragleave", clearDrag, true);
@@ -277,6 +387,7 @@ var VitrinaBookmarks = (() => {
       if (disposed) return;
       disposed = true;
       mutations.disconnect();
+      doc.removeEventListener("popupshowing", suppressTooltip, true);
       toolbar.removeEventListener("dragover", dragover, true);
       toolbar.removeEventListener("drop", drop, true);
       toolbar.removeEventListener("dragleave", clearDrag, true);

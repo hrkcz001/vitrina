@@ -19,6 +19,18 @@ browser.storage.local.get(["activeTheme", "alwaysShowLeftMenu", "alwaysShowRight
   updateUI(data.activeTheme || "ink");
   chkLeft.checked = !!data.alwaysShowLeftMenu;
   chkRight.checked = !!data.alwaysShowRightMenu;
+  for (const control of [btnInk, btnGloss, chkLeft, chkRight]) {
+    control.disabled = false;
+  }
+  document.documentElement.dataset.vitrinaPopupReady = "true";
+}, () => {
+  for (const control of [btnInk, btnGloss, chkLeft, chkRight]) {
+    control.disabled = true;
+  }
+  document.documentElement.dataset.vitrinaPopupReady = "false";
+  const status = document.getElementById("popup-status");
+  status.textContent = "Unable to load settings. Reopen this popup to try again.";
+  status.hidden = false;
 });
 
 btnInk.addEventListener("click", () => {

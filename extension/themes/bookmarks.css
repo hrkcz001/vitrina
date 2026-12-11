@@ -216,6 +216,7 @@
   background: var(--vitrina-bookmark-label-surface, #131318) !important;
   box-shadow: var(--vitrina-bookmark-hover-shadow, none) !important;
   clip-path: path("M 5 0 C 3.2 0 2.2 1 2 2.8 L 0.2 24.5 C 0 26.5 1.5 28 3.5 28 H 20.5 C 22.5 28 24 26.5 23.8 24.5 L 22 2.8 C 21.8 1 20.8 0 19 0 Z") !important;
+  transform: scaleY(-1) !important;
   transition: background 0.15s ease-out, box-shadow 0.15s ease-out !important;
 }
 
@@ -266,11 +267,49 @@
   display: none !important;
 }
 
-/* A painted track is not a grid child and cannot steal drops or add columns. */
-#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-row] {
+/* A painted cell is not a grid child and cannot steal drops or add columns. */
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-row][data-vitrina-drop-column] {
   background-image: linear-gradient(rgb(128 128 128 / 20%), rgb(128 128 128 / 20%)) !important;
-  background-size: 100% var(--vitrina-bookmark-row-height) !important;
-  background-position: left calc(var(--vitrina-bookmark-drop-row) * var(--vitrina-bookmark-row-height)) !important;
+  background-size: var(--vitrina-bookmark-cell-width) var(--vitrina-bookmark-row-height) !important;
+  background-position: left calc(var(--vitrina-bookmark-drop-column) * var(--vitrina-bookmark-cell-width)) top calc(var(--vitrina-bookmark-drop-row) * var(--vitrina-bookmark-row-height)) !important;
   background-repeat: no-repeat !important;
   background-attachment: local !important;
+}
+
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-row][data-vitrina-drop-column]:dir(rtl) {
+  background-position: right calc(var(--vitrina-bookmark-drop-column) * var(--vitrina-bookmark-cell-width)) top calc(var(--vitrina-bookmark-drop-row) * var(--vitrina-bookmark-row-height)) !important;
+}
+
+/* Occupied slots advertise insertion, not replacement. Paint only their edge;
+ * the grid background cannot intercept native pointer or drag events. */
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode="insert"],
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-row][data-vitrina-drop-column][data-vitrina-drop-mode="insert"] {
+  background-image: linear-gradient(currentColor, currentColor) !important;
+  background-size: 2px var(--vitrina-bookmark-row-height) !important;
+  background-position: left calc(var(--vitrina-bookmark-drop-column) * var(--vitrina-bookmark-cell-width)) top calc(var(--vitrina-bookmark-drop-row) * var(--vitrina-bookmark-row-height)) !important;
+}
+
+/* Paint above native bookmark surfaces; a background alone can be occluded
+ * by a hovered label even when its computed size and position are correct. */
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode="insert"]::after {
+  content: "" !important;
+  position: absolute !important;
+  pointer-events: none !important;
+  z-index: 3 !important;
+  inset-inline-start: calc(var(--vitrina-bookmark-drop-column) * var(--vitrina-bookmark-cell-width)) !important;
+  top: calc(var(--vitrina-bookmark-drop-row) * var(--vitrina-bookmark-row-height)) !important;
+  width: 2px !important;
+  height: var(--vitrina-bookmark-row-height) !important;
+  background: currentColor !important;
+}
+
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode] > .bookmark-item[label]:not([label=""]) > .toolbarbutton-text,
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode] > .bookmark-item[label]:not([label=""]):hover > .toolbarbutton-text,
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode] > .bookmark-item[label]:not([label=""]):focus-visible > .toolbarbutton-text {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-row][data-vitrina-drop-column][data-vitrina-drop-mode="insert"]:dir(rtl) {
+  background-position: right calc(var(--vitrina-bookmark-drop-column) * var(--vitrina-bookmark-cell-width)) top calc(var(--vitrina-bookmark-drop-row) * var(--vitrina-bookmark-row-height)) !important;
 }

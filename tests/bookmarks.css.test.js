@@ -78,9 +78,40 @@ test("add-row control paints as a rounded trapezoid without changing its hit slo
   assert.match(shape, /pointer-events:\s*none\s*!important/);
   assert.match(shape, /clip-path:\s*path\(/);
   assert.match(shape, /border-radius:/);
+  assert.match(shape, /transform:\s*scaleY\(-1\)\s*!important/);
+  assert.doesNotMatch(plus, /transform:/, "only paint is flipped, never the hit slot");
   const text = declarations('#vitrina-bookmarks-add-row > .toolbarbutton-text');
   assert.match(text, /position:\s*relative\s*!important/);
   assert.match(text, /z-index:\s*1\s*!important/);
+  assert.doesNotMatch(text, /transform:/);
+});
+
+test("occupied drop feedback paints a narrow boundary without covering the occupied cell", () => {
+  const rule = declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode="insert"]');
+  assert.match(rule, /background-size:\s*2px var\(--vitrina-bookmark-row-height\)/);
+  assert.match(rule, /background-image:\s*linear-gradient\(currentColor, currentColor\)/);
+  assert.match(rule, /background-position:[^;]*--vitrina-bookmark-drop-column[^;]*--vitrina-bookmark-drop-row/);
+});
+
+test("insertion boundary paints above bookmark labels and dragged-over labels stay hidden", () => {
+  const indicator = declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode="insert"]::after');
+  assert.match(indicator, /position:\s*absolute\s*!important/);
+  assert.match(indicator, /pointer-events:\s*none\s*!important/);
+  assert.match(indicator, /z-index:\s*3\s*!important/);
+  assert.match(indicator, /width:\s*2px\s*!important/);
+  assert.match(indicator, /inset-inline-start:[^;]*--vitrina-bookmark-drop-column/);
+  const label = declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode] > .bookmark-item[label]:not([label=""]):hover > .toolbarbutton-text');
+  assert.match(label, /opacity:\s*0\s*!important/);
+  const fading = declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-mode] > .bookmark-item[label]:not([label=""]) > .toolbarbutton-text');
+  assert.match(fading, /opacity:\s*0\s*!important/);
+  assert.match(fading, /transition:\s*none\s*!important/);
+});
+
+test("drop feedback paints a single cell using both coordinates without adding a grid child", () => {
+  const rule = declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"][data-vitrina-drop-row][data-vitrina-drop-column]');
+  assert.match(rule, /background-size:\s*var\(--vitrina-bookmark-cell-width\) var\(--vitrina-bookmark-row-height\)/);
+  assert.match(rule, /background-position:[^;]*--vitrina-bookmark-drop-column[^;]*--vitrina-bookmark-drop-row/);
+  assert.match(rule, /background-attachment:\s*local/);
 });
 
 test("add-row control and Other Bookmarks occupy normal-flow reserved slots", () => {

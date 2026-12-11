@@ -57,10 +57,10 @@ function fixture(raw = "", guids = [A, B]) {
     _cleanupDragDetails() {},
   };
   nodes.forEach(n => view._insertNewItem(n, items)); places._placesView = view; personal._placesView = view;
-  const doc = { documentElement: root, getElementById: id => {
+  const doc = Object.assign(new Element("document"), { documentElement: root, getElementById: id => {
     const walk = e => e.id === id ? e : e.children.map(walk).find(Boolean);
     return walk(root) || null;
-  }, createXULElement: name => new Element(name), createElement: name => new Element(name) };
+  }, createXULElement: name => new Element(name), createElement: name => new Element(name) });
   const observers = [], mutations = [], timers = new Map(); let nextTimer = 0;
   const prefs = { value: raw, writes: 0,
     getStringPref: () => prefs.value, setStringPref(k, v) { assert.equal(k, PREF); prefs.value = v; prefs.writes++; for (const o of observers) o.observe(null, "nsPref:changed", k); },
@@ -70,7 +70,7 @@ function fixture(raw = "", guids = [A, B]) {
     MutationObserver: class { constructor(cb) { this.cb = cb; mutations.push(this); } observe() {} disconnect() { this.disconnected = true; } },
     setTimeout: cb => { timers.set(++nextTimer, cb); return nextTimer; }, clearTimeout: id => timers.delete(id),
     requestAnimationFrame: cb => { timers.set(++nextTimer, cb); return nextTimer; }, cancelAnimationFrame: id => timers.delete(id),
-    getComputedStyle: () => ({ direction: "ltr", getPropertyValue: k => k === "--vitrina-bookmark-row-height" ? "28px" : "" }),
+    getComputedStyle: () => ({ direction: "ltr", getPropertyValue: k => ({ "--vitrina-bookmark-row-height": "28px", "--vitrina-bookmark-cell-width": "32px" })[k] || "" }),
     PlacesUtils: { instanceId: "current-session", bookmarks: { toolbarGuid: "toolbar_____" }, getConcreteItemGuid: n => n.bookmarkGuid,
       nodeIsFolderOrShortcut: n => !!n.folder, nodeIsTagQuery: () => false,
     }, PlacesUIUtils: { isFolderReadOnly: () => false },
@@ -210,6 +210,23 @@ test("malformed preference data is bounded and only bookmark GUID row keys survi
   assert.equal(f.api.getState(f.win).rows[A], 11, "snapshot cannot mutate live mapping");
 });
 
+test("suppresses native toolbar bookmark URL tooltip without affecting menus and restores it on cleanup", () => {
+  const f = fixture();
+  const tooltip = new Element("tooltip", "bhTooltip");
+  tooltip.triggerNode = f.items.children[0];
+  const cleanup = f.api.setup(f.win);
+  assert.equal(f.doc.emit("popupshowing", { target: tooltip }).defaultPrevented, true);
+  const popup = f.items.children[0].appendChild(new Element("menupopup"));
+  tooltip.triggerNode = popup.appendChild(new Element("menuitem"));
+  assert.equal(f.doc.emit("popupshowing", { target: tooltip }).defaultPrevented, undefined, "folder menu tooltip remains native");
+  tooltip.triggerNode = f.doc.getElementById("vitrina-bookmarks-add-row");
+  assert.equal(f.doc.emit("popupshowing", { target: tooltip }).defaultPrevented, undefined);
+  cleanup();
+  tooltip.triggerNode = f.items.children[0];
+  assert.equal(f.doc.emit("popupshowing", { target: tooltip }).defaultPrevented, undefined);
+  assert.equal(f.doc.listeners.get("popupshowing").size, 0);
+});
+
 test("rebuilds and native overflow visibility do not lose GUID rows or icons", () => {
   const f = fixture(JSON.stringify({ version: 1, rowCount: 2, rows: { [B]: 1 } }));
   f.items.children[0].style.setProperty("grid-row", "7", "important");
@@ -263,6 +280,22 @@ test("cross-row drop uses coordinates and persistent GUID mapping without rewrit
   cleanup();
 });
 
+test("exact drop columns survive rerender and restart without changing native identity", async () => {
+  const f = fixture(); nativeTransfer(f);
+  f.api.setup(f.win); f.flush();
+  const native = [...f.items.children];
+  const dt = transfer([{ itemGuid: A }]);
+  f.toolbar.emit("drop", { target: f.items, clientX: 145, clientY: 42, dataTransfer: dt });
+  await settle(f);
+  assert.equal(native[0].style.getPropertyValue("grid-column"), "5", "drop selects the fifth cell, not the next packed position");
+  assert.equal(JSON.parse(f.prefs.value).columns[A], 4);
+  f.mutations.forEach(o => o.cb([])); f.flush();
+  assert.deepEqual(f.items.children, native);
+  const next = fixture(f.prefs.value); next.api.setup(next.win); next.flush();
+  assert.equal(next.items.children[0].style.getPropertyValue("grid-column"), "5");
+  assert.equal(next.items.children[0].style.getPropertyValue("grid-row"), "2");
+});
+
 test("incoming URLs, files and copies assign only GUIDs returned by native Places transactions", async () => {
   for (const flavor of ["text/x-moz-url", "application/x-moz-file", "text/x-moz-place"]) {
     const f = fixture(); nativeTransfer(f);
@@ -278,6 +311,42 @@ test("incoming URLs, files and copies assign only GUIDs returned by native Place
     assert.equal(received[3], f.view);
     assert.equal(f.api.getState(f.win).rows[C], 1);
     assert.equal(f.api.getState(f.win).rows[A], undefined, "copy never reassigns the original GUID");
+  }
+});
+
+test("incoming cross-row transfer preserves legacy cells in unaffected rows", async () => {
+  const f = fixture(); nativeTransfer(f);
+  f.win.PlacesUIUtils.handleTransferItems = async () => {
+    const node = { bookmarkGuid: C, icon: "icon", parent: f.view._resultNode };
+    f.nodes.unshift(node); f.view._resultNode.childCount++;
+    f.view._insertNewItem(node, f.items, f.items.children[0]);
+    return [C];
+  };
+  f.api.setup(f.win);
+  f.toolbar.emit("drop", { clientX: 145, clientY: 42, dataTransfer: transfer([{ uri: "https://example.test/" }], "copy", "text/x-moz-url") });
+  await settle(f);
+  assert.equal(f.items.children.find(e => e._placesNode.bookmarkGuid === A).style.getPropertyValue("grid-column"), "1");
+  assert.equal(f.items.children.find(e => e._placesNode.bookmarkGuid === B).style.getPropertyValue("grid-column"), "2");
+  assert.equal(f.api.getState(f.win).columns[C], 4);
+});
+
+test("drag feedback identifies one scrolled cell and clears both coordinates", () => {
+  for (const direction of ["ltr", "rtl"]) {
+    const f = fixture(); nativeTransfer(f);
+    const computed = f.win.getComputedStyle();
+    f.win.getComputedStyle = () => ({ ...computed, direction });
+    f.items.scrollLeft = direction === "ltr" ? 64 : -64;
+    const cleanup = f.api.setup(f.win);
+    const clientX = direction === "ltr" ? 49 : 271;
+    f.toolbar.emit("dragover", { clientX, clientY: 42, dataTransfer: transfer([{ itemGuid: A }]) });
+    assert.equal(f.items.getAttribute("data-vitrina-drop-row"), "1");
+    assert.equal(f.items.getAttribute("data-vitrina-drop-column"), "3");
+    assert.equal(f.items.style.getPropertyValue("--vitrina-bookmark-drop-column"), "3");
+    f.toolbar.emit("dragend");
+    assert.equal(f.items.hasAttribute("data-vitrina-drop-row"), false);
+    assert.equal(f.items.hasAttribute("data-vitrina-drop-column"), false);
+    cleanup();
+    assert.equal(f.items.style.getPropertyValue("--vitrina-bookmark-drop-column"), "");
   }
 });
 
@@ -347,6 +416,138 @@ test("same-row rearrangement uses native insertion index but never changes a dif
   assert.equal(f.api.getState(f.win).rows[A], 0);
 });
 
+test("sparse visual order determines the native insertion point, not DOM order", async () => {
+  const f = fixture(JSON.stringify({ version: 1, rowCount: 2, rows: {}, columns: { [A]: 4, [B]: 0, [C]: 2 } }), [A, B, C]);
+  nativeTransfer(f);
+  f.items.children.forEach((e, i) => {
+    const column = [4, 0, 2][i];
+    e.rect = { left: column * 32, right: column * 32 + 32, top: 0, bottom: 28, width: 32, height: 28 };
+  });
+  let point;
+  f.win.PlacesUIUtils.handleTransferItems = async (_nodes, ip) => { point = ip; return [B]; };
+  f.api.setup(f.win);
+  f.toolbar.emit("drop", { clientX: 48, clientY: 14, dataTransfer: transfer([{ itemGuid: B }]) });
+  await settle(f);
+  assert.equal(point.index, 2, "cell one inserts before C in native Places order");
+  assert.equal(f.api.getState(f.win).columns[B], 1);
+});
+
+function positionCells(f, columns, rows = {}, direction = "ltr") {
+  const computed = f.win.getComputedStyle();
+  f.win.getComputedStyle = () => ({ ...computed, direction });
+  f.items.children.forEach(e => {
+    const guid = e._placesNode.bookmarkGuid, column = columns[guid], row = rows[guid] || 0;
+    const left = direction === "rtl" ? 320 - (column + 1) * 32 : column * 32;
+    e.rect = { left, right: left + 32, top: row * 28, bottom: (row + 1) * 28, width: 32, height: 28 };
+  });
+}
+
+test("occupied cells highlight insertion boundaries on both halves rather than replacement slots", () => {
+  for (const direction of ["ltr", "rtl"]) {
+    const f = fixture("", [A, B, C]); nativeTransfer(f);
+    positionCells(f, { [A]: 0, [B]: 1, [C]: 2 }, {}, direction);
+    const cleanup = f.api.setup(f.win);
+    for (const [inline, boundary] of [[40, 1], [56, 2]]) {
+      const clientX = direction === "ltr" ? inline : 320 - inline;
+      f.toolbar.emit("dragover", { clientX, clientY: 14, dataTransfer: transfer([{ itemGuid: A }]) });
+      assert.equal(f.items.getAttribute("data-vitrina-drop-mode"), "insert");
+      assert.equal(f.items.getAttribute("data-vitrina-drop-column"), String(boundary));
+    }
+    f.toolbar.emit("dragleave");
+    assert.equal(f.items.hasAttribute("data-vitrina-drop-mode"), false);
+    cleanup();
+  }
+});
+
+test("same-row occupied drops insert in visual order without swapping neighbors and persist", async () => {
+  for (const [moving, x, expected] of [
+    [A, 56, { [B]: 0, [A]: 1, [C]: 2 }],
+    [C, 40, { [A]: 0, [C]: 1, [B]: 2 }],
+    [A, 40, { [A]: 0, [B]: 1, [C]: 2 }],
+  ]) {
+    const f = fixture("", [A, B, C]); nativeTransfer(f);
+    positionCells(f, { [A]: 0, [B]: 1, [C]: 2 });
+    let transactions = 0;
+    f.win.PlacesUIUtils.handleTransferItems = async () => { transactions++; return [moving]; };
+    f.api.setup(f.win);
+    f.toolbar.emit("drop", { clientX: x, clientY: 14, dataTransfer: transfer([{ itemGuid: moving }]) });
+    await settle(f);
+    const state = f.api.getState(f.win);
+    assert.deepEqual({ ...state.columns }, expected);
+    assert.equal(new Set(Object.values(state.columns)).size, 3);
+    assert.equal(transactions, 1, "same-row moves still use the native transaction layer");
+    const next = fixture(f.prefs.value, [A, B, C]); next.api.setup(next.win);
+    assert.deepEqual({ ...next.api.getState(next.win).columns }, expected);
+  }
+});
+
+test("cross-row boundary insertion shifts the occupied chain in order and leaves later sparse icons intact", async () => {
+  const D = "bookmarkD___", E = "bookmarkE___";
+  const columns = { [A]: 4, [B]: 0, [C]: 1, [D]: 2, [E]: 6 }, rows = { [A]: 1 };
+  const f = fixture(JSON.stringify({version:1,rowCount:2,rows,columns}), [A,B,C,D,E]); nativeTransfer(f);
+  positionCells(f, columns, rows);
+  let transactions = 0;
+  f.win.PlacesUIUtils.handleTransferItems = async () => { transactions++; return [A]; };
+  f.api.setup(f.win);
+  f.toolbar.emit("drop", { clientX: 40, clientY: 14, dataTransfer: transfer([{itemGuid:A}]) });
+  await settle(f);
+  assert.deepEqual({ ...f.api.getState(f.win).columns }, { [A]:1, [B]:0, [C]:2, [D]:3, [E]:6 });
+  assert.equal(f.api.getState(f.win).rows[A], 0);
+  assert.equal(transactions, 0, "cross-row presentation move never rewrites Places");
+});
+
+test("copying after an occupied cell never compacts the temporary native insertion slot", async () => {
+  const D = "bookmarkD___", f = fixture("", [A,B,C]); nativeTransfer(f);
+  positionCells(f, {[A]:0,[B]:1,[C]:2});
+  f.win.PlacesUIUtils.handleTransferItems = async () => {
+    const node = {bookmarkGuid:D, icon:"icon", parent:f.view._resultNode};
+    f.nodes.splice(2,0,node); f.view._resultNode.childCount++;
+    f.view._insertNewItem(node,f.items,f.items.children[2]);
+    return [D];
+  };
+  f.api.setup(f.win);
+  f.toolbar.emit("drop", {clientX:56,clientY:14,dataTransfer:transfer([{itemGuid:A}],"copy")});
+  await settle(f);
+  assert.deepEqual({...f.api.getState(f.win).columns},{[A]:0,[B]:1,[D]:2,[C]:3});
+});
+
+test("sparse copies do not treat a new native row-zero slot as a same-row move source", async () => {
+  const D="bookmarkD___", columns={[A]:4,[B]:0,[C]:2};
+  const f=fixture(JSON.stringify({version:1,rowCount:2,rows:{},columns}),[A,B,C]); nativeTransfer(f);
+  positionCells(f,columns);
+  f.win.PlacesUIUtils.handleTransferItems=async()=>{
+    const node={bookmarkGuid:D,icon:"icon",parent:f.view._resultNode};
+    f.nodes.push(node); f.view._resultNode.childCount++;
+    f.view._insertNewItem(node,f.items);
+    return [D];
+  };
+  f.api.setup(f.win);
+  f.toolbar.emit("drop",{clientX:88,clientY:14,dataTransfer:transfer([{itemGuid:A}],"copy")});
+  await settle(f);
+  assert.deepEqual({...f.api.getState(f.win).columns},{[A]:4,[B]:0,[C]:2,[D]:3});
+});
+
+test("same-row moves to an empty slot preserve exact sparse placement rather than repacking neighbors", async () => {
+  const f=fixture("",[A,B,C]); nativeTransfer(f);
+  positionCells(f,{[A]:0,[B]:1,[C]:2});
+  f.win.PlacesUIUtils.handleTransferItems=async()=>[A];
+  f.api.setup(f.win);
+  f.toolbar.emit("drop",{clientX:168,clientY:14,dataTransfer:transfer([{itemGuid:A}])});
+  await settle(f);
+  assert.deepEqual({...f.api.getState(f.win).columns},{[B]:1,[C]:2,[A]:5});
+});
+
+test("sparse occupied insertion anchors to the boundary without refilling unrelated slots", async () => {
+  const columns = { [A]:4, [B]:0, [C]:2 };
+  const f = fixture(JSON.stringify({version:1,rowCount:2,rows:{},columns}), [A,B,C]); nativeTransfer(f);
+  positionCells(f, columns);
+  f.win.PlacesUIUtils.handleTransferItems = async () => [B];
+  f.api.setup(f.win);
+  f.toolbar.emit("drop", { clientX:72, clientY:14, dataTransfer:transfer([{itemGuid:B}]) });
+  await settle(f);
+  assert.deepEqual({ ...f.api.getState(f.win).columns }, { [A]:4, [B]:2, [C]:3 });
+});
+
 test("native lazy toolbar suffix is materialized only after rebuild without replacing existing buttons", async () => {
   const f = fixture(JSON.stringify({ version: 1, rowCount: 3, rows: { [C]: 2 } }), [A, B, C]);
   const first = f.items.children[0];
@@ -398,6 +599,25 @@ test("cleanup hands overflow back to native Places and cancels late transaction 
   assert.equal(f.prefs.writes, 0, "a completed native transaction cannot modify disposed row state");
   assert.equal(f.api.getState(f.win), null);
   assert.equal(f.toolbar.listeners.get("drop").size, 0);
+});
+
+test("toolbar suffix beyond ten thousand items receives cells and retains local cross-row identity after restart", async () => {
+  const guids = Array.from({length:10001}, (_, i) => "large" + String(i).padStart(7, "0"));
+  const last = guids.at(-1), f = fixture("", guids); nativeTransfer(f);
+  let transactions = 0;
+  f.win.PlacesUIUtils.handleTransferItems = async () => { transactions++; return [last]; };
+  const cleanup = f.api.setup(f.win);
+  assert.equal(f.items.children.at(-1).style.getPropertyValue("grid-column"), "10001");
+  f.toolbar.emit("drop", {clientX:16,clientY:42,dataTransfer:transfer([{itemGuid:last}])});
+  await settle(f);
+  assert.equal(transactions, 0);
+  assert.equal(f.api.getState(f.win).rows[last], 1);
+  assert.equal(f.api.getState(f.win).columns[last], 0);
+  const saved = f.prefs.value;
+  cleanup();
+  const next = fixture(saved, guids); next.api.setup(next.win);
+  assert.equal(next.api.getState(next.win).rows[last], 1);
+  assert.equal(next.items.children.at(-1).style.getPropertyValue("grid-column"), "1");
 });
 
 test("a foreign Firefox session with a matching synced GUID uses native transfer identity", async () => {
