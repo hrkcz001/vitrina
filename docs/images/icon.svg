@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="vitrina icon">
+  <rect width="64" height="64" rx="12" fill="#171717"/>
+  <g fill="none" stroke="#e9e3d5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="12" y="15" width="40" height="35" rx="3"/><path d="M12 25h40 M19 20h3 M27 20h3 M35 20h3 M19 32h14v11H19Z M39 32h6 M39 38h6"/></g>
+</svg>
