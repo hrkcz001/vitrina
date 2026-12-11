@@ -117,11 +117,84 @@ test("add row is a small separate control and persists an empty usable row", () 
   assert.equal(f.api.getState(f.win).rowCount, 3);
 });
 
+const minusAt = (f, row) => f.doc.getElementById(`vitrina-bookmarks-remove-row-${row}`);
+
+test("each empty row has a separate reserved minus and commands remove only that row", () => {
+  const f = fixture(JSON.stringify({version:1,rowCount:5,rows:{[A]:0,[B]:3}}));
+  const cleanup = f.api.setup(f.win); f.flush();
+  for (let row=0; row<5; row++) {
+    const minus=minusAt(f,row);
+    assert.ok(minus, `row ${row} has a reserved control`);
+    assert.equal(minus.hidden, [0,3].includes(row));
+    assert.equal(minus.style.getPropertyValue("grid-row"), String(row+1));
+    assert.equal(f.items.contains(minus),false);
+  }
+  minusAt(f,1).emit("command"); f.flush();
+  assert.equal(f.api.getState(f.win).rowCount,4);
+  assert.equal(f.api.getState(f.win).rows[B],2,"later occupied row compacts once");
+  const writes=f.prefs.writes;
+  minusAt(f,2).emit("command"); f.flush();
+  assert.equal(f.prefs.writes,writes,"an occupied row cannot be removed");
+  cleanup();
+  assert.equal(f.doc.getElementById("vitrina-bookmarks-row-controls"),null);
+});
+
+test("minus removes an empty row down to one, persists it and cleans up", () => {
+  const f = fixture();
+  const cleanup = f.api.setup(f.win); f.flush();
+  const minus = minusAt(f, 1);
+  assert.ok(minus, "toolbar has remove-empty-row control");
+  assert.equal(f.items.contains(minus), false);
+  assert.equal(minus.hidden, false, "default second row is empty");
+  minus.emit("command"); f.flush();
+  assert.equal(f.api.getState(f.win).rowCount, 1);
+  assert.equal(JSON.parse(f.prefs.value).rowCount, 1);
+  assert.equal(minus.hidden, true, "keep at least one row");
+  const writes = f.prefs.writes;
+  minus.emit("command"); f.flush();
+  assert.equal(f.prefs.writes, writes, "a stale command cannot remove the final row");
+  cleanup();
+  assert.equal(minusAt(f, 1), null);
+  assert.equal(minus.listeners.get("command").size, 0);
+  f.api.setup(f.win); f.flush();
+  assert.equal(f.api.getState(f.win).rowCount, 1, "one-row state survives setup");
+});
+
+test("minus compacts an interior empty row using the full Places result and preserves occupied rows", () => {
+  const f = fixture(JSON.stringify({ version: 1, rowCount: 3, rows: { [B]: 2, [C]: 1 } }));
+  f.items.children[1].remove(); // Occupied row two has not been materialized yet.
+  const cleanup = f.api.setup(f.win); f.flush();
+  const minus = minusAt(f, 1);
+  assert.equal(minus.hidden, false, "a stale GUID does not occupy a row");
+  minus.emit("command"); f.flush();
+  const state = f.api.getState(f.win);
+  assert.equal(state.rowCount, 2);
+  assert.equal(state.rows[B], 1, "occupied higher row shifts up without losing its identity");
+  assert.equal(state.rows[C], undefined);
+  assert.equal(minus.hidden, true, "both remaining rows are occupied even before lazy construction");
+  const writes = f.prefs.writes;
+  minus.emit("command");
+  assert.equal(f.prefs.writes, writes, "hidden command cannot remove an occupied row");
+  cleanup();
+});
+
+test("minus refuses to remove rows while the native result is unavailable", () => {
+  const f = fixture(); f.view._resultNode = null;
+  f.api.setup(f.win);
+  const minus = minusAt(f, 1);
+  assert.equal(minus.hidden, true);
+  minus.emit("command");
+  assert.equal(f.prefs.writes, 0);
+});
+
 test("malformed preference data is bounded and only bookmark GUID row keys survive", () => {
-  for (const raw of ["null", "[]", "{", JSON.stringify({ version: 9, rowCount: 3 }), JSON.stringify({ version: 1, rowCount: -999, rows: null })]) {
+  for (const raw of ["null", "[]", "{", JSON.stringify({ version: 9, rowCount: 3 })]) {
     const f = fixture(raw); f.api.setup(f.win); f.flush();
     assert.equal(f.api.getState(f.win).rowCount, 2);
   }
+  const low = fixture(JSON.stringify({ version: 1, rowCount: -999, rows: null }));
+  low.api.setup(low.win);
+  assert.equal(low.api.getState(low.win).rowCount, 1);
   const f = fixture(JSON.stringify({ version: 1, rowCount: 99999,
     rows: { [A]: 99999, [B]: -1, [C]: 3, invalid: 2, "__proto__": 1 } }));
   f.api.setup(f.win); f.flush();

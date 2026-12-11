@@ -9,7 +9,7 @@
  * Profile preference: extensions.vitrina.bookmarks.rows stores JSON:
  * { version: 1, rowCount: 2, rows: { "bookmarkGUID": zeroBasedRow } }.
  * Valid bookmark GUIDs are exactly 12 URL-safe characters. Rows are bounded
- * to 2..12. Missing GUIDs belong to row zero; positions are never identities.
+ * to 1..12, with two rows by default. Missing GUIDs belong to row zero; positions are never identities.
  * Layout and cross-row local moves never create folders or reorder Places.
  * Same-row rearrangement and incoming/copy transfers use native transactions.
  */
@@ -17,10 +17,10 @@
 var VitrinaBookmarks = (() => {
   const windows = new WeakMap();
   const PREF = "extensions.vitrina.bookmarks.rows";
-  const MIN_ROWS = 2, MAX_ROWS = 12, MAX_ENTRIES = 10000;
+  const MIN_ROWS = 1, DEFAULT_ROWS = 2, MAX_ROWS = 12, MAX_ENTRIES = 10000;
   const isGuid = guid => typeof guid === "string" && /^[A-Za-z0-9_-]{12}$/.test(guid);
   function readState() {
-    const state = { version: 1, rowCount: MIN_ROWS, rows: Object.create(null) };
+    const state = { version: 1, rowCount: DEFAULT_ROWS, rows: Object.create(null) };
     try {
       const raw = Services.prefs.getStringPref(PREF, "");
       if (raw.length > 1024 * 1024) return state;
@@ -58,11 +58,51 @@ var VitrinaBookmarks = (() => {
     plus.setAttribute("tooltiptext", "Add bookmark row");
     plus.setAttribute("aria-label", "Add bookmark row");
     items.parentNode.appendChild(plus);
+    const controls = doc.createXULElement("vbox");
+    controls.id = "vitrina-bookmarks-row-controls";
+    items.parentNode.appendChild(controls);
+    const minuses = Array.from({ length: MAX_ROWS }, (_, row) => {
+      const button = doc.createXULElement("toolbarbutton");
+      button.id = `vitrina-bookmarks-remove-row-${row}`;
+      button.setAttribute("class", "vitrina-bookmarks-remove-row");
+      button.setAttribute("label", "−");
+      button.setAttribute("tooltiptext", "Remove empty bookmark row");
+      button.setAttribute("aria-label", `Remove empty bookmark row ${row + 1}`);
+      button.style.setProperty("grid-row", String(row + 1));
+      button.hidden = true;
+      const command = () => removeRow(row);
+      button.addEventListener("command", command);
+      controls.appendChild(button);
+      return { button, command };
+    });
+    function occupiedRows() {
+      // Use the full Places result, not its lazily constructed visible prefix.
+      const root = getView()?._resultNode;
+      if (!root) return null;
+      const occupied = new Set();
+      for (let i = 0; i < root.childCount; i++) occupied.add(state.rows[root.getChild(i).bookmarkGuid] || 0);
+      return occupied;
+    }
+    function removeRow(row) {
+      if (disposed) return;
+      state = readState();
+      const occupied = occupiedRows();
+      if (!occupied || state.rowCount <= MIN_ROWS || row >= state.rowCount || occupied.has(row)) return;
+      for (const [guid, assigned] of Object.entries(state.rows)) {
+        if (assigned === row) delete state.rows[guid];
+        else if (assigned > row) state.rows[guid]--;
+      }
+      state.rowCount--;
+      Services.prefs.setStringPref(PREF, JSON.stringify(state));
+      render();
+    }
     function render() {
       if (disposed) return;
       completeNativeItems();
       if (items.getAttribute("data-vitrina-bookmark-rows") !== "true") items.setAttribute("data-vitrina-bookmark-rows", "true");
       style(items, "--vitrina-bookmark-rows", String(state.rowCount));
+      style(controls, "--vitrina-bookmark-rows", String(state.rowCount));
+      style(plus, "--vitrina-bookmark-rows", String(state.rowCount));
       const columns = Array(state.rowCount).fill(0);
       for (const item of items.children) {
         if (!item._placesNode) continue;
@@ -75,6 +115,10 @@ var VitrinaBookmarks = (() => {
         if (icon && item.getAttribute("image") !== icon) item.setAttribute("image", icon);
       }
       plus.disabled = state.rowCount >= MAX_ROWS;
+      const occupied = occupiedRows();
+      minuses.forEach(({ button }, row) => {
+        button.hidden = !occupied || state.rowCount <= MIN_ROWS || row >= state.rowCount || occupied.has(row);
+      });
     }
     function addRow() {
       if (state.rowCount >= MAX_ROWS) return;
@@ -243,6 +287,8 @@ var VitrinaBookmarks = (() => {
       win.removeEventListener("unload", cleanup);
       plus.removeEventListener("command", addRow);
       plus.remove();
+      for (const { button, command } of minuses) button.removeEventListener("command", command);
+      controls.remove();
       items.removeAttribute("data-vitrina-bookmark-rows");
       for (const [item, props] of savedStyles) {
         for (const [key, [value, priority]] of props) {

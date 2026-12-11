@@ -428,6 +428,11 @@
     background: transparent !important;
     border: none !important;
     padding: 2px 0 !important;
+    --vitrina-bookmark-hover-background: var(--g-hover);
+    --vitrina-bookmark-hover-shadow: var(--hl-top);
+    --vitrina-bookmark-label-surface: #000;
+    --vitrina-bookmark-label-width: 150px;
+    --vitrina-bookmark-label-gap: 4px;
 }
 
 #PlacesToolbarItems > .bookmark-item {

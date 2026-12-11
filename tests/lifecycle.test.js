@@ -136,6 +136,8 @@ function menuWindow() {
     get isConnected() { return this === root || !!this.parentNode?.isConnected; }
     appendChild(el) { return this.insertBefore(el, null); }
     insertBefore(el, next) {
+      assert.ok(!next || next.parentNode === this, "reference is not a child of this parent");
+      if (el === next) return el;
       el.remove();
       const index = next ? this.children.indexOf(next) : this.children.length;
       assert.ok(index >= 0);
@@ -143,6 +145,7 @@ function menuWindow() {
     }
     remove() { if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; }
     setAttribute(key, value) { this.attrs.set(key, value); }
+    getAttribute(key) { return this.attrs.get(key) ?? null; }
     removeAttribute(key) { this.attrs.delete(key); }
     addEventListener(type, fn) { this.listeners.set(type, fn); }
     removeEventListener(type) { this.listeners.delete(type); }
@@ -208,4 +211,64 @@ test("native widgets restore even when their former next sibling moved away", ()
   const a = {id:"back",removeAttribute(){}}, b={id:"forward",removeAttribute(){}};
   context.restoreMovedWidgets([{el:a,parent,next:b},{el:b,parent,next:null}]);
   assert.deepEqual(inserted,["forward","back"]);
+});
+
+test("startup preserves native buttons abandoned by a failed legacy cleanup", () => {
+  const { api } = apiHarness();
+  const f = menuWindow(), doc = f.win.document;
+  const create = id => { const el = doc.createXULElement("hbox"); el.id = id; return el; };
+  const nav = doc.getElementById("nav-bar");
+  const control = nav.appendChild(create("min-control-box"));
+  const left = control.appendChild(create("min-nav-flyout"));
+  const right = nav.appendChild(create("min-right-flyout"));
+  const deck = nav.appendChild(create("min-pinned-deck"));
+  const back = left.appendChild(create("back-button"));
+  const forward = left.appendChild(create("forward-button"));
+  const extensions = right.appendChild(create("unified-extensions-button"));
+  for (const el of [back, forward, extensions, f.widget]) el.setAttribute("data-vitrina-moved", "1");
+  deck.appendChild(f.widget);
+  // 1.1.11 restored Back before Forward. insertBefore throws without detaching
+  // Back, aborting cleanup and leaving all three native nodes in stale menus.
+  assert.throws(() => f.target.insertBefore(back, forward), /reference is not a child/);
+  assert.equal(back.parentNode, left);
+  const menus = api.setupMenus(f.win);
+  for (const [el, parent] of [[back,"min-nav-flyout"], [forward,"min-nav-flyout"], [extensions,"min-right-flyout"]]) {
+    assert.equal(doc.getElementById(el.id), el, `${el.id} must retain its native identity`);
+    assert.equal(el.parentNode, doc.getElementById(parent));
+    assert.equal(el.isConnected, true);
+  }
+  menus.updateMenuOptions(true, true);
+  assert.equal(f.widget.parentNode, doc.getElementById("min-pinned-deck"));
+  assert.equal(nav.children.filter(el => el.id === "min-pinned-deck").length, 1);
+  menus.cleanup();
+  for (const el of [back, forward, extensions, f.widget]) assert.equal(el.parentNode, f.target);
+  const again = api.setupMenus(f.win);
+  assert.equal(doc.getElementById("back-button"), back);
+  assert.equal(doc.getElementById("unified-extensions-button"), extensions);
+  again.cleanup();
+});
+
+test("legacy recovery preserves an unmarked pinned action after failed restoration", () => {
+  const { api } = apiHarness();
+  const f = menuWindow(), doc = f.win.document;
+  const create = id => { const el = doc.createXULElement("toolbaritem"); el.id = id; return el; };
+  const deck = doc.getElementById("nav-bar").appendChild(create("min-pinned-deck"));
+  const next = f.target.appendChild(create("second-browser-action"));
+  for (const el of [f.widget, next]) {
+    el.setAttribute("data-vitrina-moved", "1");
+    deck.appendChild(el);
+  }
+  // Legacy cleanup removes the marker before attempting the invalid insertion.
+  f.widget.removeAttribute("data-vitrina-moved");
+  assert.throws(() => f.target.insertBefore(f.widget, next), /reference is not a child/);
+  assert.equal(f.widget.parentNode, deck);
+  const menus = api.setupMenus(f.win);
+  menus.updateMenuOptions(true, true);
+  for (const el of [f.widget, next]) {
+    assert.equal(doc.getElementById(el.id), el, "native action identity must survive recovery");
+    assert.equal(el.parentNode, doc.getElementById("min-pinned-deck"));
+    assert.equal(el.isConnected, true);
+  }
+  menus.cleanup();
+  for (const el of [f.widget, next]) assert.equal(el.parentNode, f.target);
 });

@@ -253,8 +253,24 @@ this.vitrina = class extends ExtensionAPI {
       return { cleanup: () => {}, updateMenuOptions: () => {} };
     }
 
+    // Older cleanup could abort on a moved nextSibling. Rescue native widgets
+    // before removing its stale containers; CustomizableUI cannot recreate all
+    // disconnected XUL widgets. Pinned actions retain their outer native wrapper.
+    const restoreTarget = doc.getElementById("nav-bar-customization-target") || navBar;
+    for (const id of MANAGED_CONTAINERS) {
+      const container = doc.getElementById(id);
+      for (const el of [...(container?.children || [])]) {
+        // The pinned deck contains only native action wrappers. Legacy cleanup
+        // removed the moved marker before a failing insertBefore, so it is not
+        // reliable evidence for rescuing those children.
+        if (id === "min-pinned-deck" || ALL_MANAGED_WIDGET_IDS.includes(el.id) || el.getAttribute("data-vitrina-moved") === "1") {
+          el.removeAttribute("data-vitrina-moved");
+          restoreTarget.appendChild(el);
+        }
+      }
+      container?.remove();
+    }
     doc.getElementById("min-control-box")?.remove();
-    doc.getElementById("min-right-flyout")?.remove();
 
     doc.documentElement.setAttribute("always-show-left-menu", this.alwaysShowLeft ? "true" : "false");
     doc.documentElement.setAttribute("always-show-right-menu", this.alwaysShowRight ? "true" : "false");

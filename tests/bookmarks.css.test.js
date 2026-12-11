@@ -27,18 +27,69 @@ test("hover text is an absolute cursor-transparent overlay and never expands ico
   assert.match(base, /position:\s*absolute\s*!important/);
   assert.match(base, /pointer-events:\s*none\s*!important/);
   assert.match(base, /opacity:\s*0\s*!important/);
-  assert.doesNotMatch(base, /transition:[^;]*(?:width|margin)/);
+  assert.match(base, /max-width:\s*0\s*!important/);
+  assert.match(base, /transition:[^;]*max-width 0\.2s ease-out/);
   const hover = declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item[label]:not([label=""]):hover > .toolbarbutton-text');
   assert.match(hover, /opacity:\s*1\s*!important/);
   assert.match(hover, /margin:\s*0\s*!important/);
   assert.match(hover, /pointer-events:\s*none\s*!important/);
+  assert.match(hover, /max-width:\s*var\(--vitrina-bookmark-label-width/);
+});
+
+test("bookmark label reveals the original themed highlight rather than a tooltip bubble", () => {
+  const base = declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > .bookmark-item > .toolbarbutton-text');
+  assert.match(base, /background:\s*var\(--vitrina-bookmark-hover-background/);
+  assert.match(base, /box-shadow:\s*var\(--vitrina-bookmark-hover-shadow/);
+  assert.match(base, /inset-inline-start:\s*0\s*!important/);
+  assert.match(base, /padding-inline-start:\s*calc\(var\(--vitrina-bookmark-cell-width\)/);
+  assert.match(base, /background-color:\s*var\(--vitrina-bookmark-label-surface/,
+    "translucent hover gradient needs an opaque backing to occlude neighboring icons");
+  assert.doesNotMatch(base, /arrowpanel-background|translateY/);
+});
+
+test("themes retain their original bookmark label width and gap", () => {
+  for (const [theme, width, gap] of [["ink",160,6], ["gloss",150,4]]) {
+    const source = fs.readFileSync(path.join(__dirname, `../extension/themes/${theme}.css`), "utf8");
+    assert.match(source, new RegExp(`--vitrina-bookmark-label-width:\\s*${width}px`));
+    assert.match(source, new RegExp(`--vitrina-bookmark-label-gap:\\s*${gap}px`));
+    assert.match(source, /--vitrina-bookmark-label-surface:/);
+  }
+});
+
+test("remove-row controls reserve one per-row column and hidden controls do not paint or intercept input", () => {
+  const wrapper = declarations('#vitrina-bookmarks-row-controls');
+  assert.match(wrapper, /position:\s*static\s*!important/);
+  assert.match(wrapper, /flex:\s*0 0 var\(--vitrina-bookmark-control-width\)/);
+  assert.match(wrapper, /grid-template-rows:\s*repeat\(var\(--vitrina-bookmark-rows\)/);
+  assert.match(wrapper, /pointer-events:\s*none\s*!important/);
+  const minus = declarations('#vitrina-bookmarks-row-controls > .vitrina-bookmarks-remove-row');
+  assert.match(minus, /position:\s*static\s*!important/);
+  assert.match(minus, /width:\s*var\(--vitrina-bookmark-control-width\)/);
+  assert.match(minus, /pointer-events:\s*auto\s*!important/);
+  assert.match(declarations('#vitrina-bookmarks-row-controls > .vitrina-bookmarks-remove-row[hidden]'), /display:\s*none\s*!important/);
+});
+
+test("add-row control paints as a rounded trapezoid without changing its hit slot", () => {
+  const plus = declarations('#vitrina-bookmarks-add-row');
+  assert.match(plus, /position:\s*relative\s*!important/);
+  const shape = declarations('#vitrina-bookmarks-add-row::before');
+  assert.match(shape, /content:\s*[\"']\s*[\"']\s*!important/);
+  assert.match(shape, /position:\s*absolute\s*!important/);
+  assert.match(shape, /pointer-events:\s*none\s*!important/);
+  assert.match(shape, /clip-path:\s*path\(/);
+  assert.match(shape, /border-radius:/);
+  const text = declarations('#vitrina-bookmarks-add-row > .toolbarbutton-text');
+  assert.match(text, /position:\s*relative\s*!important/);
+  assert.match(text, /z-index:\s*1\s*!important/);
 });
 
 test("add-row control and Other Bookmarks occupy normal-flow reserved slots", () => {
   const plus = declarations('#vitrina-bookmarks-add-row');
-  assert.match(plus, /position:\s*static\s*!important/);
+  assert.match(plus, /position:\s*relative\s*!important/);
   assert.match(plus, /flex:\s*0 0 var\(--vitrina-bookmark-control-width\)/);
   assert.match(plus, /width:\s*var\(--vitrina-bookmark-control-width\)/);
+  assert.match(plus, /order:\s*4\s*!important/);
+  assert.match(plus, /margin-block-start:\s*calc\(\(var\(--vitrina-bookmark-rows\)\s*-\s*1\)\s*\*\s*var\(--vitrina-bookmark-row-height\)\)/);
   const other = declarations('#PlacesToolbar:has(> #PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) > #OtherBookmarks');
   assert.match(other, /position:\s*static\s*!important/);
   assert.match(other, /flex:\s*0 0 var\(--vitrina-bookmark-cell-width\)/);
