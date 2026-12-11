@@ -35,10 +35,10 @@ class Element {
   addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, new Set()); this.listeners.get(t).add(fn); }
   removeEventListener(t, fn) { this.listeners.get(t)?.delete(fn); }
   emit(t, props = {}) {
-    const e = { target: this, originalTarget: this, clientX: 5, clientY: 5,
+    const e = { target: this, originalTarget: props.target || this, clientX: 5, clientY: 5,
       preventDefault() { this.defaultPrevented = true; },
-      stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.stopped = true; }, ...props };
-    for (const fn of this.listeners.get(t) || []) fn(e);
+      stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.stopped = true; this.immediateStopped = true; }, ...props };
+    for (const fn of this.listeners.get(t) || []) { fn(e); if (e.immediateStopped) break; }
     return e;
   }
 }
@@ -246,6 +246,163 @@ test("rebuilds and native overflow visibility do not lose GUID rows or icons", (
   assert.equal(f.observers.length, 0);
   assert.ok(f.mutations.every(o => o.disconnected));
   assert.equal(f.api.getState(f.win), null);
+});
+
+test("native rebuild and overflow mutations are positioned before yielding to the next paint", () => {
+  const f = fixture(JSON.stringify({version:1,rowCount:2,rows:{[B]:1},columns:{[A]:5,[B]:3}}));
+  const cleanup=f.api.setup(f.win); f.flush();
+  f.items.children[1].remove();
+  const rebuilt = f.view._insertNewItem(f.nodes[1], f.items);
+  rebuilt.style.setProperty("visibility", "hidden");
+  rebuilt.removeAttribute("image");
+  f.mutations.forEach(o => o.cb([{type:"childList",target:f.items,addedNodes:[rebuilt]}]));
+  assert.equal(rebuilt.style.getPropertyValue("grid-row"), "2", "a mutation checkpoint cannot expose an auto-placed native button");
+  assert.equal(rebuilt.style.getPropertyValue("grid-column"), "4");
+  assert.equal(rebuilt.getAttribute("image"), "icon", "native overflow cannot strip the painted icon for a frame");
+  assert.equal(rebuilt.style.getPropertyValue("visibility"), "visible");
+  f.flush();
+  cleanup();
+  const restored=[...rebuilt.properties];
+  f.mutations.forEach(o=>o.cb([{type:"attributes",target:rebuilt,attributeName:"style"}]));
+  assert.deepEqual([...rebuilt.properties],restored,"disposed observer callbacks cannot reapply layout");
+  assert.ok(f.mutations.every(o=>o.disconnected));
+});
+
+function folderButton(f) {
+  const folder=f.items.children[0];
+  folder._placesNode.folder=true; folder.setAttribute("type","menu"); folder.open=false;
+  folder.menupopup=folder.appendChild(new Element("menupopup"));
+  folder.menupopup.hidePopup=()=>{folder.open=false;};
+  return folder;
+}
+
+test("plain folder presses defer native opening until a completed click and cleanup restores defaults", () => {
+  const f=fixture(), folder=folderButton(f), cleanup=f.api.setup(f.win);
+  const press={target:folder,originalTarget:folder,button:0};
+  assert.equal(f.toolbar.emit("mousedown",press).defaultPrevented,undefined,"native drag tracking must see an uncancelled press");
+  assert.equal(f.doc.emit("popupshowing",{target:folder.menupopup,originalTarget:folder.menupopup}).defaultPrevented,true,"defer only the popup, never the native press");
+  assert.equal(folder.open,false,"press must not hand pointer capture to the popup");
+  f.doc.emit("click",press);
+  assert.equal(folder.open,true,"completed click opens the same native folder");
+  f.toolbar.emit("mousedown",press); f.doc.emit("click",press);
+  assert.equal(folder.open,false,"next completed click closes it");
+  cleanup();
+  assert.equal(f.toolbar.emit("mousedown",press).defaultPrevented,undefined);
+  f.doc.emit("click",press); assert.equal(folder.open,false);
+});
+
+test("deferred folder popup cannot reach native Places bookkeeping", () => {
+  const f=fixture(),folder=folderButton(f),cleanup=f.api.setup(f.win);
+  f.toolbar.emit("mousedown",{target:folder,originalTarget:folder,button:0});
+  const event=f.doc.emit("popupshowing",{target:folder.menupopup,originalTarget:undefined});
+  assert.equal(event.defaultPrevented,true,"defer the source popup when originalTarget is unavailable");
+  assert.equal(event.stopped,true,"capture must stop the cancelled popup before native Places records an opened menu");
+  const nullOriginalTarget=f.doc.emit("popupshowing",{target:folder.menupopup,originalTarget:null});
+  assert.equal(nullOriginalTarget.defaultPrevented,true,"a null originalTarget still falls back to the source popup");
+  assert.equal(nullOriginalTarget.stopped,true);
+  cleanup();
+});
+
+test("deferred folder popup identity uses originalTarget without blocking other native popups", () => {
+  const f=fixture(),folder=folderButton(f),cleanup=f.api.setup(f.win);
+  const press={target:folder,originalTarget:folder,button:0};
+  f.toolbar.emit("mousedown",press);
+  const event=f.doc.emit("popupshowing",{target:folder,originalTarget:folder.menupopup});
+  assert.equal(event.defaultPrevented,true,"retargeting cannot hide the exact source popup");
+  assert.equal(event.stopped,true);
+  const nested=folder.menupopup.appendChild(new Element("menupopup"));
+  const destination=f.items.children[1].appendChild(new Element("menupopup"));
+  for (const popup of [nested,destination]) {
+    const other=f.doc.emit("popupshowing",{target:folder.menupopup,originalTarget:popup});
+    assert.equal(other.defaultPrevented,undefined,"a retargeted nested or destination popup remains native");
+    assert.equal(other.stopped,undefined);
+  }
+  f.doc.emit("keydown",{key:"ArrowDown"});
+  const keyboard=f.doc.emit("popupshowing",{target:folder,originalTarget:folder.menupopup});
+  assert.equal(keyboard.defaultPrevented,undefined);
+  assert.equal(keyboard.stopped,undefined,"keyboard opening still reaches Places");
+  f.toolbar.emit("mousedown",press);
+  f.toolbar.emit("dragstart",press);
+  f.flush(); // The mousedown's queued popup has expired before a later hover.
+  const drag=f.doc.emit("popupshowing",{target:folder,originalTarget:folder.menupopup});
+  assert.equal(drag.defaultPrevented,undefined);
+  assert.equal(drag.stopped,undefined,"drag destinations still reach Places after the press is cleared");
+  cleanup();
+});
+
+test("folder drags use the native controller without menu-direction interception or a trailing click", () => {
+  const f=fixture(),folder=folderButton(f); let transferred=null;
+  f.items.focus=()=>{};
+  f.view._controller={setDataTransfer:e=>{transferred=e;}};
+  const cleanup=f.api.setup(f.win),press={target:folder,originalTarget:folder,button:0};
+  f.toolbar.emit("mousedown",press);
+  const drag=f.toolbar.emit("dragstart",{...press,clientX:16,clientY:42,dataTransfer:{}});
+  assert.equal(transferred,drag,"native Places serialization still supplies all drag flavors");
+  assert.equal(drag.defaultPrevented,undefined,"folder motion must not become a cancelled drag");
+  assert.equal(drag.stopped,true,"skip the native directional open-instead-of-drag branch");
+  assert.equal(f.view._draggedElt,folder._placesNode);
+  f.doc.emit("click",press); assert.equal(folder.open,false,"drag cannot activate a delayed click");
+  cleanup();
+  assert.equal(f.toolbar.listeners.get("dragstart").size,0);
+});
+
+test("aborted folder presses cannot suppress later keyboard opening or reopen after release outside", () => {
+  const f=fixture(),folder=folderButton(f),cleanup=f.api.setup(f.win);
+  const press={target:folder,originalTarget:folder,button:0};
+  f.toolbar.emit("mousedown",press); f.doc.emit("keydown",{key:"ArrowDown"});
+  assert.equal(f.doc.emit("popupshowing",{target:folder.menupopup}).defaultPrevented,undefined,"keyboard keeps native popup behavior");
+  f.toolbar.emit("mousedown",press); f.doc.emit("mouseup",{target:f.items,button:0});
+  f.doc.emit("click",press); assert.equal(folder.open,false,"release elsewhere cancels delayed opening");
+  f.toolbar.emit("mousedown",press); f.win.emit("blur");
+  f.flush(); // Later openings, after the queued native press has expired.
+  assert.equal(f.doc.emit("popupshowing",{target:folder.menupopup}).defaultPrevented,undefined);
+  cleanup();
+  assert.equal(f.doc.listeners.get("keydown").size,0);
+  assert.equal(f.doc.listeners.get("mouseup").size,0);
+  assert.equal(f.win.listeners.get("blur").size,0);
+});
+
+test("cancelled folder gestures reject the queued native mousedown popup before the next task", () => {
+  for (const cancel of [f=>f.doc.emit("mouseup",{target:f.items,button:0}),f=>f.toolbar.emit("dragstart",{target:f.items.children[0]})]) {
+    const f=fixture(),folder=folderButton(f),cleanup=f.api.setup(f.win);
+    f.toolbar.emit("mousedown",{target:folder,button:0});
+    cancel(f);
+    const delayed=f.doc.emit("popupshowing",{target:folder.menupopup,originalTarget:folder.menupopup});
+    assert.equal(delayed.defaultPrevented,true,"native AsyncOpenMenu queued by the press cannot reopen after cancellation");
+    assert.equal(delayed.stopped,true,"cancelled async opening cannot leak native menu state");
+    f.flush();
+    assert.equal(f.doc.emit("popupshowing",{target:folder.menupopup,originalTarget:folder.menupopup}).defaultPrevented,undefined,"later drag-hover and programmatic openings remain native");
+    cleanup();
+  }
+});
+
+test("folder drag bypasses native bubbling without suppressing peer capture listeners", () => {
+  const f=fixture(),folder=folderButton(f),cleanup=f.api.setup(f.win);
+  f.items.focus=()=>{}; f.view._controller={setDataTransfer(){}};
+  let peerCalled=false;
+  const peer=()=>{peerCalled=true;};
+  f.toolbar.addEventListener("dragstart",peer,true);
+  const event=f.toolbar.emit("dragstart",{target:folder,originalTarget:folder,dataTransfer:{}});
+  assert.equal(event.stopped,true,"the native bubble handler must not apply its direction heuristic");
+  assert.equal(peerCalled,true,"unrelated capture listeners on the same toolbar still observe the drag");
+  f.toolbar.removeEventListener("dragstart",peer,true); cleanup();
+});
+
+test("pointer cancellation and drag end discard the delayed folder click and detach on cleanup", () => {
+  for (const type of ["pointercancel","lostpointercapture","dragend"]) {
+    const f=fixture(),folder=folderButton(f),cleanup=f.api.setup(f.win);
+    const press={target:folder,originalTarget:folder,button:0};
+    f.toolbar.emit("mousedown",press);
+    f.doc.emit(type,press);
+    f.doc.emit("click",press);
+    assert.equal(folder.open,false,`${type} cancels replay of the pressed folder`);
+    f.flush();
+    const popup=f.doc.emit("popupshowing",{target:folder.menupopup,originalTarget:folder.menupopup});
+    assert.equal(popup.defaultPrevented,undefined,"cancelled gesture cannot suppress later openings");
+    cleanup();
+    assert.equal(f.doc.listeners.get(type)?.size,0,"cancellation listener is removed");
+    assert.equal(f.timers.size,0,"queued popup expiry is cancelled on teardown");
+  }
 });
 
 function transfer(nodes, dropEffect = "move", flavor = "text/x-moz-place") {

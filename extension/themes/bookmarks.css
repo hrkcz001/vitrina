@@ -7,6 +7,13 @@
   --vitrina-bookmark-cell-width: 32px;
   --vitrina-bookmark-control-width: 24px;
   --vitrina-bookmark-inline-padding: 6px;
+  /* Keep black favicons readable without recoloring them or moving cells. */
+  background-color: #202022 !important;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgb(255 255 255 / 2%) 0 1px,
+    transparent 1px 5px
+  ) !important;
 }
 
 #personal-bookmarks:has(#PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) {

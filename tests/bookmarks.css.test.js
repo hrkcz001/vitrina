@@ -11,6 +11,15 @@ function declarations(selector) {
 }
 // Contract tests only: real XUL layout, clipping, specificity and hit testing
 // must also be exercised by the parent in its disposable Firefox profile.
+test("bookmark surface adds only a dark subtle hatch behind native cells", () => {
+  const surface = declarations('#PersonalToolbar:has(#PlacesToolbarItems[data-vitrina-bookmark-rows="true"])');
+  assert.match(surface, /background-image:\s*repeating-linear-gradient\(/);
+  assert.match(surface, /background-color:\s*#202022\s*!important/);
+  assert.match(surface, /rgb\(255 255 255 \/ 2%\)/);
+  assert.doesNotMatch(surface, /(?:^|;)\s*(?:filter|opacity|transform|position|padding|margin|border|height|width):/,
+    "surface paint must not alter icon colors, grid geometry or native hit targets");
+});
+
 test("explicit rows reserve empty tracks and use a fixed horizontally scrollable icon grid", () => {
   const rule = declarations('#PlacesToolbar > #PlacesToolbarItems[data-vitrina-bookmark-rows="true"]');
   assert.match(rule, /display:\s*grid\s*!important/);

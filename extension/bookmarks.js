@@ -372,7 +372,85 @@ var VitrinaBookmarks = (() => {
       }
       if (node?._placesNode) event.preventDefault();
     }
+    let folderPress = null, queuedFolderPopup = null, queuedPopupTimer = null;
+    function clearQueuedFolderPopup() {
+      queuedFolderPopup = null;
+      if (queuedPopupTimer !== null) win.clearTimeout(queuedPopupTimer);
+      queuedPopupTimer = null;
+    }
+    function folderTarget(event) {
+      let node = event.target;
+      while (node && node.parentNode !== items) {
+        if (node.localName === "menupopup") return null;
+        node = node.parentNode;
+      }
+      return node?._placesNode && node.getAttribute("type") === "menu" ? node : null;
+    }
+    function plainPrimary(event) {
+      return event.button === 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+    }
+    function folderMouseDown(event) {
+      folderPress = null;
+      clearQueuedFolderPopup();
+      const button = folderTarget(event);
+      if (!button || !plainPrimary(event)) return;
+      folderPress = { button, open: button.open };
+      queuedFolderPopup = button.menupopup;
+      // Never cancel mousedown: Gecko also uses it to start drag tracking.
+      // Cancel only this folder's attempted popup until the completed click.
+    }
+    function deferFolderPopup(event) {
+      const popup = event.originalTarget || event.target;
+      if (folderPress?.button.menupopup !== popup && queuedFolderPopup !== popup) return;
+      clearQueuedFolderPopup();
+      event.preventDefault();
+      // Native Places must not record a popup that this handler suppresses.
+      event.stopPropagation();
+    }
+    function cancelFolderPress() {
+      folderPress = null;
+      // Native mousedown queues AsyncOpenMenu. A fast drag or aborted release
+      // can finish first; reject that already-queued opening for one task only.
+      if (queuedFolderPopup && queuedPopupTimer === null) queuedPopupTimer = win.setTimeout(clearQueuedFolderPopup, 0);
+    }
+    function folderKeyDown() { cancelFolderPress(); clearQueuedFolderPopup(); }
+    function folderMouseUp(event) {
+      if (folderTarget(event) !== folderPress?.button) cancelFolderPress();
+    }
+    function folderClick(event) {
+      const press = folderPress;
+      folderPress = null;
+      if (!press || !plainPrimary(event) || folderTarget(event) !== press.button) return;
+      clearQueuedFolderPopup();
+      consume(event);
+      press.button.open = !press.open;
+    }
+    function folderDragStart(event) {
+      cancelFolderPress();
+      const button = folderTarget(event), view = getView();
+      if (!button || !view?._controller?.setDataTransfer) return;
+      // Native Places treats vertical folder motion as open-instead-of-drag.
+      // A multi-row grid needs that direction for real moves. Keep its native
+      // serialization/controller, omitting only the one-row gesture heuristic.
+      if (button.open) {
+        button.menupopup.hidePopup();
+        button.open = false;
+      }
+      view._draggedElt = button._placesNode;
+      items.focus();
+      view._controller.setDataTransfer(event);
+      event.stopPropagation();
+    }
     doc.addEventListener("popupshowing", suppressTooltip, true);
+    doc.addEventListener("popupshowing", deferFolderPopup, true);
+    toolbar.addEventListener("dragstart", folderDragStart, true);
+    toolbar.addEventListener("mousedown", folderMouseDown, true);
+    doc.addEventListener("mouseup", folderMouseUp, true);
+    doc.addEventListener("keydown", folderKeyDown, true);
+    const folderCancelEvents = ["pointercancel", "lostpointercapture", "dragend"];
+    for (const type of folderCancelEvents) doc.addEventListener(type, cancelFolderPress, true);
+    win.addEventListener("blur", cancelFolderPress);
+    doc.addEventListener("click", folderClick, true);
     toolbar.addEventListener("dragover", dragover, true);
     toolbar.addEventListener("drop", drop, true);
     toolbar.addEventListener("dragleave", clearDrag, true);
@@ -380,7 +458,10 @@ var VitrinaBookmarks = (() => {
     plus.addEventListener("command", addRow);
     const prefObserver = { observe() { state = readState(); schedule(); } };
     Services.prefs.addObserver(PREF, prefObserver);
-    const mutations = new win.MutationObserver(schedule);
+    // Mutation observers run at the microtask checkpoint before painting. Do
+    // not defer this repair to a timer: native rebuild/overflow callbacks can
+    // otherwise paint auto-placed buttons or stripped icons for one frame.
+    const mutations = new win.MutationObserver(render);
     mutations.observe(items, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "image", "label"] });
     render();
     function cleanup() {
@@ -388,6 +469,16 @@ var VitrinaBookmarks = (() => {
       disposed = true;
       mutations.disconnect();
       doc.removeEventListener("popupshowing", suppressTooltip, true);
+      doc.removeEventListener("popupshowing", deferFolderPopup, true);
+      toolbar.removeEventListener("dragstart", folderDragStart, true);
+      toolbar.removeEventListener("mousedown", folderMouseDown, true);
+      doc.removeEventListener("mouseup", folderMouseUp, true);
+      doc.removeEventListener("keydown", folderKeyDown, true);
+      for (const type of folderCancelEvents) doc.removeEventListener(type, cancelFolderPress, true);
+      win.removeEventListener("blur", cancelFolderPress);
+      doc.removeEventListener("click", folderClick, true);
+      folderPress = null;
+      clearQueuedFolderPopup();
       toolbar.removeEventListener("dragover", dragover, true);
       toolbar.removeEventListener("drop", drop, true);
       toolbar.removeEventListener("dragleave", clearDrag, true);
