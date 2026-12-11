@@ -100,12 +100,12 @@ def main():
             assert state == {"rows": 1, "display": "none"}, state
             m.find_element("id", "vitrina-bookmarks-add-row").click()
             wait("return document.getElementById('PlacesToolbarItems').style.getPropertyValue('--vitrina-bookmark-rows')==='2'")
-            screenshot("add-row-square")
+            screenshot("add-row-tab")
             shape = m.execute_script("const e=document.getElementById('vitrina-bookmarks-add-row'),s=getComputedStyle(e,'::before'),r=e.getBoundingClientRect();return {slot:[r.width,r.height],rect:r.toJSON(),clipPath:s.clipPath,background:s.backgroundColor,display:s.display,transform:s.transform,labelTransform:getComputedStyle(e.querySelector('.toolbarbutton-text')).transform}")
-            assert shape["slot"] == [24, 24] and shape["clipPath"] == "none", shape
+            assert shape["slot"] == [24, 24] and shape["clipPath"].startswith("path("), shape
             assert shape["transform"] == "none" and shape["labelTransform"] == "none", shape
             receipt["addRowShape"] = shape
-            receipt["checks"].append("trusted minus/plus clicks persist rows and hide minus at one occupied row; row plus is a compact square")
+            receipt["checks"].append("trusted minus/plus clicks persist rows and hide minus at one occupied row; row plus retains a square hit slot beneath tapered tab paint")
 
             popup_url = m.execute_script("return WebExtensionPolicy.getByID('vitrina@local').getURL('popup/popup.html')")
             m.set_context("content")

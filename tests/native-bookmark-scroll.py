@@ -184,10 +184,23 @@ def main():
             require(before['cells'] == long['cells'], 'Pre-hover label reservation moved native bookmark cells')
             require(not long['labels'][0]['hover'] and long['labels'][0]['opacity'] == '0', long)
             require(long['hit'] == 'vitrina-bookmarks-scroll', long)
-            require(long['range']['top'] >= long['grid']['bottom']+4, long)
+            require(abs(long['range']['bottom'] - long['grid']['bottom']) < .5 and long['range']['height'] == 6, long)
+            require(long['toolbar']['height'] == before['toolbar']['height'] == 56,
+                    'Showing the overflow range must not add height to the two bookmark rows')
             require(long['range']['bottom'] <= long['toolbar']['bottom'], long)
-            receipt['checks'].append('Renaming a non-hovered native bookmark reveals a lowered, hit-testable range without moving any cell')
+            receipt['checks'].append('Renaming a non-hovered native bookmark reveals a bottom-edge range without moving cells or adding height')
             r = long['range']
+            bottom_cell = next(c['rect'] for c in long['cells'] if abs(c['rect']['bottom'] - long['grid']['bottom']) < .5)
+            x = round(bottom_cell['x'] + bottom_cell['width']/2)
+            for y in (round(bottom_cell['y'] + bottom_cell['height']/2), round(r['y'] + r['height']/2)):
+                ui.m.actions.perform([{'type':'pointer','id':'mouse','parameters':{'pointerType':'mouse'},'actions':[
+                    {'type':'pointerMove','duration':0,'origin':'viewport','x':x,'y':y}]}])
+                ui.settle()
+            hover_hit = ui.js("return document.elementFromPoint(arguments[0],arguments[1])?.id", [x, round(r['y'] + r['height']/2)])
+            receipt['rangeAfterBookmarkHover'] = hover_hit
+            require(hover_hit == 'vitrina-bookmarks-scroll',
+                    f'A hovered final-row bookmark intercepts the overlaid scrollbar: {hover_hit}')
+            receipt['checks'].append('Moving from a hovered last-row bookmark into the bottom-edge range keeps the range hit-testable')
             start = (r['left']+long['thumbWidth']/2, r['top']+r['height']/2)
             end = (min(r['right']-10, start[0]+180), start[1])
             ui.js("""
@@ -245,7 +258,8 @@ def main():
                         {'type':'pointerMove','duration':0,'origin':'viewport','x':round(r['x']+r['width']/2),'y':round(r['y']+r['height']/2)}]}])
                     ui.capture(theme+'-row-'+name+'-hover')
                 require(controls[0]['fontSize'] == controls[1]['fontSize'] == '18px', f'{theme} row glyphs must be intermediate 18px; see receipt')
-                require(controls[0]['rect']['top'] == controls[1]['rect']['top'], f'{theme} plus/minus highlights are misaligned; see receipt')
+                require(abs(controls[0]['rect']['top'] - controls[1]['rect']['top'] - 2) < .5,
+                        f'{theme} plus must meet the lower edge while minus stays centered in its row; see receipt')
                 require(all(c['border'] == '1px' for c in controls[2:]), f'{theme} page frames must be 1px')
                 require(controls[2]['rect']['left'] == controls[3]['rect']['left'] == controls[4]['rect']['left'] and
                         controls[2]['rect']['top'] < controls[3]['rect']['top'] < controls[4]['rect']['top'], f'{theme} page tabs are not vertical')

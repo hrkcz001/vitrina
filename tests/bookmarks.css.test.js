@@ -32,9 +32,9 @@ test("compact page selectors have spaced tracks and hidden pages never paint", (
   assert.doesNotMatch(disabled,/pointer-events:\s*none/,"disabled row minus still has a hover tooltip");
 });
 
-test("page actions sit below compact muted Roman tabs with the existing row-control paint", () => {
+test("page actions share row tracks beside compact muted Roman tabs", () => {
   const pages = declarations('#vitrina-bookmarks-pages');
-  assert.match(pages, /flex-direction:\s*column\s*!important/);
+  assert.match(pages, /flex-direction:\s*row\s*!important/);
   assert.match(pages, /gap:\s*var\(--vitrina-bookmark-page-gap\)\s*!important/);
   const tab = declarations('#vitrina-bookmarks-page-tabs > toolbarbutton');
   assert.match(tab, /border:\s*1px\s+solid\s+rgb\(255 255 255 \/ 22%\)\s*!important/);
@@ -44,12 +44,20 @@ test("page actions sit below compact muted Roman tabs with the existing row-cont
   assert.match(tab, /font-weight:\s*700\s*!important/);
   assert.match(tab, /line-height:\s*1\s*!important/);
   const actions = declarations('#vitrina-bookmarks-page-actions');
-  assert.match(actions, /display:\s*flex\s*!important/);
-  assert.match(actions, /flex-direction:\s*row\s*!important/);
+  assert.match(actions, /display:\s*grid\s*!important/);
+  assert.match(actions, /grid-template-rows:\s*repeat\(var\(--vitrina-bookmark-rows\),\s*var\(--vitrina-bookmark-row-height\)\)/);
+  assert.match(actions, /grid-template-columns:\s*repeat\(2,\s*var\(--vitrina-bookmark-control-width\)\)/);
+  const hiddenMinus = declarations('#vitrina-bookmarks-page-actions > #vitrina-bookmarks-remove-page[hidden]');
+  assert.match(hiddenMinus, /display:\s*flex\s*!important/);
+  assert.match(hiddenMinus, /visibility:\s*hidden\s*!important/);
+  assert.match(hiddenMinus, /pointer-events:\s*none\s*!important/);
+  assert.match(declarations('#vitrina-bookmarks-add-page'), /align-self:\s*end\s*!important/);
+  assert.match(declarations('#vitrina-bookmarks-remove-page'), /grid-row:\s*1\s*!important/);
   assert.match(actions, /flex:\s*0\s+0\s+auto\s*!important/);
   const action = declarations('#vitrina-bookmarks-page-actions > toolbarbutton');
   assert.match(action, /border:\s*none\s*!important/);
   assert.match(action, /font-size:\s*18px\s*!important/);
+  assert.match(action, /line-height:\s*1\s*!important/, "font:inherit on the native label must inherit the same plus baseline");
   assert.match(action, /width:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
   assert.match(action, /height:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
   assert.match(declarations('#vitrina-bookmarks-add-page::before'), /background:\s*var\(--vitrina-bookmark-label-surface/);
@@ -65,7 +73,8 @@ test("page wrapper overrides the theme hbox rule and reserves wrapped tabs befor
   assert.match(tabs, /width:\s*max-content\s*!important/);
   assert.match(tabs, /overflow-x:\s*auto\s*!important/);
   assert.match(tabs, /height:\s*auto\s*!important/, "native horizontal scrollbar must not consume the final selector row");
-  assert.match(pages, /height:\s*auto\s*!important/, "the wrapper must include the selector scrollbar's intrinsic height");
+  assert.match(pages, /height:\s*calc\(var\(--vitrina-bookmark-rows\)\s*\*\s*var\(--vitrina-bookmark-row-height\)\)/);
+  assert.match(tabs, /scrollbar-width:\s*none\s*!important/, "selector overflow cannot add a scrollbar-height band");
 });
 
 test("row control glyphs use the intermediate size and matching centered slots", () => {
@@ -84,8 +93,9 @@ test("bookmark surface adds only a dark subtle hatch behind native cells", () =>
   assert.match(surface, /rgb\(255 255 255 \/ 2%\)/);
   assert.match(surface, /height:\s*auto\s*!important/);
   assert.match(surface, /max-height:\s*none\s*!important/);
-  assert.doesNotMatch(surface, /(?:^|;)\s*(?:filter|opacity|transform|position|padding|margin|border|width):/,
+  assert.doesNotMatch(surface, /(?:^|;)\s*(?:filter|opacity|transform|position|margin|border|width):/,
     "shared toolbar sizing must not recolor icons or alter native cell and hit geometry");
+  assert.match(surface, /padding:\s*0 var\(--vitrina-bookmark-inline-padding\)\s*!important/);
 });
 
 test("explicit rows reserve empty tracks and use a fixed horizontally scrollable icon grid", () => {
@@ -99,15 +109,16 @@ test("explicit rows reserve empty tracks and use a fixed horizontally scrollable
   assert.match(rule, /height:\s*auto\s*!important/, "horizontal scrollbar must not reduce the final row's usable height");
 });
 
-test("bookmark overflow range is themed, lowered and excluded from titlebar dragging", () => {
+test("bookmark overflow range overlays the last row without adding toolbar height", () => {
   const grid = declarations('#PlacesToolbar > #PlacesToolbarItems[data-vitrina-bookmark-rows="true"]');
   assert.match(grid, /scrollbar-width:\s*none\s*!important/, "hide only the native host's unstyleable anonymous bar");
   assert.match(grid, /-moz-window-dragging:\s*no-drag\s*!important/);
   const space = declarations('#PlacesToolbar:has(> #vitrina-bookmarks-scroll:not([hidden]))');
-  assert.match(space, /padding-bottom:\s*16px\s*!important/);
+  assert.doesNotMatch(space, /padding-bottom:/, "overflow must not add height");
   const scrollbar = declarations('#vitrina-bookmarks-scroll');
-  assert.match(scrollbar, /top:\s*calc\(var\(--vitrina-scroll-top\)\s*\+\s*4px\)/);
-  assert.match(scrollbar, /height:\s*12px\s*!important/);
+  assert.match(scrollbar, /top:\s*calc\(var\(--vitrina-scroll-top\)\s*-\s*6px\)/);
+  assert.match(scrollbar, /height:\s*6px\s*!important/);
+  assert.match(scrollbar, /z-index:\s*3\s*!important/, "the range must remain above hovered bookmark hit boxes");
   assert.match(scrollbar, /-moz-window-dragging:\s*no-drag\s*!important/);
   assert.match(declarations('#vitrina-bookmarks-scroll[hidden]'), /display:\s*none\s*!important/);
   const thumb = declarations('#vitrina-bookmarks-scroll::-moz-range-thumb');
@@ -167,7 +178,7 @@ test("remove-row controls reserve one per-row column and hidden controls do not 
   assert.match(declarations('#vitrina-bookmarks-row-controls > .vitrina-bookmarks-remove-row[hidden]'), /display:\s*none\s*!important/);
 });
 
-test("add-row control uses a compact square hit slot and square painted surface", () => {
+test("add-row control preserves its square hit slot beneath a rounded tapered tab", () => {
   const plus = declarations('#vitrina-bookmarks-add-row');
   assert.match(plus, /position:\s*relative\s*!important/);
   assert.match(plus, /width:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
@@ -179,7 +190,7 @@ test("add-row control uses a compact square hit slot and square painted surface"
   assert.match(shape, /content:\s*[\"']\s*[\"']\s*!important/);
   assert.match(shape, /position:\s*absolute\s*!important/);
   assert.match(shape, /pointer-events:\s*none\s*!important/);
-  assert.match(shape, /clip-path:\s*none\s*!important/);
+  assert.match(shape, /clip-path:\s*path\("M 0 24 C/);
   assert.match(shape, /border-radius:/);
   assert.match(shape, /transform:\s*none\s*!important/);
   assert.doesNotMatch(plus, /transform:/, "square paint and hit slot stay upright");
@@ -234,7 +245,7 @@ test("add-row control and Other Bookmarks occupy normal-flow reserved slots", ()
   assert.match(plus, /flex:\s*0 0 var\(--vitrina-bookmark-control-width\)/);
   assert.match(plus, /width:\s*var\(--vitrina-bookmark-control-width\)/);
   assert.match(plus, /order:\s*4\s*!important/);
-  assert.match(plus, /margin-block-start:\s*calc\(\(var\(--vitrina-bookmark-rows\)\s*-\s*1\)\s*\*\s*var\(--vitrina-bookmark-row-height\)\s*\+\s*\(var\(--vitrina-bookmark-row-height\)\s*-\s*var\(--vitrina-bookmark-control-width\)\)\s*\/\s*2\)/);
+  assert.match(plus, /margin-block-start:\s*calc\(var\(--vitrina-bookmark-rows\)\s*\*\s*var\(--vitrina-bookmark-row-height\)\s*-\s*var\(--vitrina-bookmark-control-width\)\)/);
   const other = declarations('#PlacesToolbar:has(> #PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) > #OtherBookmarks');
   assert.match(other, /position:\s*static\s*!important/);
   assert.match(other, /flex:\s*0 0 var\(--vitrina-bookmark-cell-width\)/);

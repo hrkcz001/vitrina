@@ -11,7 +11,9 @@
   --vitrina-bookmark-inline-padding: 6px;
   /* The native one-row maximum otherwise clips extra rows in Gloss. */
   height: auto !important;
+  min-height: 0 !important;
   max-height: none !important;
+  padding: 0 var(--vitrina-bookmark-inline-padding) !important;
   /* Keep black favicons readable without recoloring them or moving cells. */
   background-color: #202022 !important;
   background-image: repeating-linear-gradient(
@@ -164,19 +166,20 @@
   }
 }
 
-/* Roman tabs wrap top-to-bottom above separate row-style actions. Match the
- * theme's native hbox selector so it cannot turn this flex wrapper into block. */
+/* Roman tabs and a fixed action rail share the existing bookmark row tracks.
+ * Hidden page removal retains its slot so it cannot shift the native grid.
+ * Match the theme's native hbox selector so it cannot turn flex into block. */
 #vitrina-bookmarks-pages,
 #PlacesToolbar > hbox#vitrina-bookmarks-pages {
   display: flex !important;
-  flex-direction: column !important;
+  flex-direction: row !important;
   gap: var(--vitrina-bookmark-page-gap) !important;
   order: -1 !important;
   flex: 0 1 auto !important;
   width: max-content !important;
   min-width: var(--vitrina-bookmark-control-width) !important;
   max-width: 35% !important;
-  height: auto !important;
+  height: calc(var(--vitrina-bookmark-rows) * var(--vitrina-bookmark-row-height)) !important;
   align-items: flex-start !important;
   margin: 0 !important;
   margin-inline-end: var(--vitrina-bookmark-inline-padding) !important;
@@ -198,7 +201,7 @@
   height: auto !important;
   overflow-x: auto !important;
   overflow-y: hidden !important;
-  scrollbar-width: thin !important;
+  scrollbar-width: none !important;
 }
 
 #vitrina-bookmarks-page-actions > toolbarbutton[disabled="true"],
@@ -207,14 +210,32 @@
 }
 
 #vitrina-bookmarks-page-actions {
-  display: flex !important;
-  flex-direction: row !important;
+  display: grid !important;
   flex: 0 0 auto !important;
-  gap: var(--vitrina-bookmark-page-gap) !important;
+  grid-template-rows: repeat(var(--vitrina-bookmark-rows), var(--vitrina-bookmark-row-height)) !important;
+  grid-template-columns: repeat(2, var(--vitrina-bookmark-control-width)) !important;
+  column-gap: var(--vitrina-bookmark-page-gap) !important;
   align-items: center !important;
-  width: max-content !important;
-  height: auto !important;
+  width: calc(2 * var(--vitrina-bookmark-control-width) + var(--vitrina-bookmark-page-gap)) !important;
+  height: calc(var(--vitrina-bookmark-rows) * var(--vitrina-bookmark-row-height)) !important;
   overflow: visible !important;
+}
+
+#vitrina-bookmarks-add-page {
+  grid-column: 1 !important;
+  grid-row: var(--vitrina-bookmark-rows) !important;
+  align-self: end !important;
+}
+
+#vitrina-bookmarks-remove-page {
+  grid-column: 2 !important;
+  grid-row: 1 !important;
+}
+
+#vitrina-bookmarks-page-actions > #vitrina-bookmarks-remove-page[hidden] {
+  display: flex !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 #vitrina-bookmarks-page-tabs > toolbarbutton,
@@ -255,6 +276,7 @@
   border-radius: 4px !important;
   font-size: 18px !important;
   font-weight: 400 !important;
+  line-height: 1 !important;
 }
 
 #vitrina-bookmarks-page-tabs > toolbarbutton:hover:not([disabled="true"]),
@@ -292,19 +314,18 @@
   outline-offset: -2px !important;
 }
 
-/* Reserve a strip below the fixed grid without reparenting indexed Places nodes.
- * The ordinary HTML range is styleable by USER_SHEET, unlike native scrollbar NAC. */
-#PlacesToolbar:has(> #vitrina-bookmarks-scroll:not([hidden])) {
-  padding-bottom: 16px !important;
-}
-
+/* Overlay the bottom six pixels of the last row, below the native icon paint.
+ * Overflow cannot add height. Unlike native scrollbar NAC, this ordinary HTML
+ * range can be styled by the per-window USER_SHEET. */
 #vitrina-bookmarks-scroll {
   appearance: none !important;
   position: absolute !important;
+  /* Hovered cells use z-index:2; their last six pixels must yield to the range. */
+  z-index: 3 !important;
   left: var(--vitrina-scroll-left) !important;
-  top: calc(var(--vitrina-scroll-top) + 4px) !important;
+  top: calc(var(--vitrina-scroll-top) - 6px) !important;
   width: var(--vitrina-scroll-width) !important;
-  height: 12px !important;
+  height: 6px !important;
   min-width: 0 !important;
   min-height: 0 !important;
   padding: 0 !important;
@@ -321,7 +342,7 @@
 }
 
 #vitrina-bookmarks-scroll::-moz-range-track {
-  height: 6px !important;
+  height: 2px !important;
   background: rgb(255 255 255 / 7%) !important;
   border-radius: 4px !important;
 }
@@ -330,7 +351,7 @@
   appearance: none !important;
   box-sizing: border-box !important;
   width: var(--vitrina-scroll-thumb-width) !important;
-  height: 8px !important;
+  height: 4px !important;
   border: 1px solid rgb(255 255 255 / 25%) !important;
   border-radius: 4px !important;
   background: rgb(255 255 255 / 24%) !important;
@@ -394,7 +415,8 @@
   background: var(--toolbarbutton-hover-background, rgb(128 128 128 / 20%)) !important;
 }
 
-/* Keep the row plus in its normal-flow slot with compact square paint and input. */
+/* Anchor both plus slots to the lower row edge. Only the pointer-transparent
+ * paint has a tapered tab shape; native input and accessibility stay intact. */
 #vitrina-bookmarks-add-row {
   appearance: none !important;
   display: flex !important;
@@ -413,7 +435,7 @@
   height: var(--vitrina-bookmark-control-width) !important;
   max-height: var(--vitrina-bookmark-control-width) !important;
   min-height: 0 !important;
-  margin-block-start: calc((var(--vitrina-bookmark-rows) - 1) * var(--vitrina-bookmark-row-height) + (var(--vitrina-bookmark-row-height) - var(--vitrina-bookmark-control-width)) / 2) !important;
+  margin-block-start: calc(var(--vitrina-bookmark-rows) * var(--vitrina-bookmark-row-height) - var(--vitrina-bookmark-control-width)) !important;
   padding: 0 !important;
   border: none !important;
   border-radius: 4px !important;
@@ -425,13 +447,13 @@
 #vitrina-bookmarks-add-page::before {
   content: "" !important;
   position: absolute !important;
-  inset: 0 !important;
+  inset: 0 -6px !important;
   z-index: 0 !important;
   pointer-events: none !important;
-  border-radius: 4px !important;
+  border-radius: 0 !important;
   background: var(--vitrina-bookmark-label-surface, #131318) !important;
   box-shadow: var(--vitrina-bookmark-hover-shadow, none) !important;
-  clip-path: none !important;
+  clip-path: path("M 0 24 C 3 24 4 23 5 20 L 8 6 C 9 3 10 2 13 2 H 23 C 26 2 27 3 28 6 L 31 20 C 32 23 33 24 36 24 Z") !important;
   transform: none !important;
   transition: background 0.15s ease-out, box-shadow 0.15s ease-out !important;
 }
@@ -459,6 +481,9 @@
 /* Optical correction for the plus glyph, without moving its square hit slot. */
 #vitrina-bookmarks-add-row > .toolbarbutton-text,
 #vitrina-bookmarks-add-page > .toolbarbutton-text {
+  height: 18px !important;
+  min-height: 0 !important;
+  flex: 0 0 auto !important;
   top: -1px !important;
 }
 

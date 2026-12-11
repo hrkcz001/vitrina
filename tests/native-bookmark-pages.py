@@ -206,7 +206,7 @@ class UI:
         rect, size = data['rect'], data['size']
         require(size > 0 and abs(rect['width'] - size) < .5 and abs(rect['height'] - size) < .5,
                 f'{label}: row plus is not a compact square: {data}')
-        require(data['hit'] and data['clipPath'] == 'none' and data['transform'] == 'none' and
+        require(data['hit'] and data['clipPath'].startswith('path(') and data['transform'] == 'none' and
                 data['labelTransform'] == 'none', f'{label}: row plus paint or hit target is invalid: {data}')
         require(data['fontSize'] == 18 and data['labelTop'] == '-1px',
                 f'{label}: only the 18px plus glyph should receive the optical correction: {data}')
@@ -219,9 +219,8 @@ class UI:
                     f'{label}: row minus highlight is not centered in its track: {minus}')
             require(minus['fontSize'] == 18 and minus['labelTop'] in ('auto', '0px') and
                     minus['labelTransform'] == 'none', f'{label}: row minus glyph is shifted or oversized: {minus}')
-            if minus['row'] == int(data['rows']) - 1:
-                require(abs(box['top'] - rect['top']) < .5,
-                        f'{label}: final minus and plus highlights are not aligned: {data}')
+        require(abs(rect['bottom'] - data['grid']['bottom']) < .5,
+                f'{label}: the plus tab must meet the lower bookmark edge: {data}')
         self.receipt.setdefault('rowAddGeometry', []).append({'label': label, **data})
 
     def selector_geometry(self, row_count, page_count):
@@ -252,14 +251,17 @@ class UI:
             expected_size = size if page else action_size
             require(abs(r['width'] - expected_size) < .5 and abs(r['height'] - expected_size) < .5 and control['hit'],
                     f"Page control has wrong size or is not hit-testable: {control}")
-            y = first['y'] + (index % row_count) * (size + gap) if page else data['actions']['top']
+            y = first['y'] + (index % row_count) * (size + gap) if page else (
+                data['grid']['bottom'] - action_size if index == page_count else
+                data['grid']['top'] + (28 - action_size) / 2)
             x = first['x'] + (index // row_count) * (size + gap) if page else data['actions']['left'] + (index-page_count)*(action_size+gap)
             require(abs(r['y'] - y) < 1 and abs(r['x'] - x) < 1,
-                    f"Selectors must wrap above a separate horizontal action row: {data}")
+                    f"Selectors and the fixed action rail must share bookmark rows: {data}")
             if not page:
                 require(control['border'] == '0px', f"Page action is still framed as a selector: {control}")
-        require(data['tabs']['bottom'] + gap <= data['actions']['top'] + 1,
-                f"Page actions must be below the selector block with a gap: {data}")
+        require(data['tabs']['right'] + gap <= data['actions']['left'] + 1 and
+                abs(data['actions']['bottom'] - data['grid']['bottom']) < .5,
+                f"Page actions must be beside selectors without adding height: {data}")
         require(abs(data['container']['left'] - data['parent']['left']) <= 8 and
                 data['container']['right'] <= data['grid']['left'] + 1 and
                 abs(first['top'] - data['grid']['top']) < 1,
@@ -515,9 +517,10 @@ def exercise(ui, current, previous):
     # Return to the occupied page: its remove-page control must be unavailable.
     ui.click('vitrina-bookmarks-page-1')
     expected['activePage'] = 1
-    unavailable = ui.js("const e=document.getElementById('vitrina-bookmarks-remove-page');return {hidden:e.hidden,display:getComputedStyle(e).display,rect:e.getBoundingClientRect().toJSON()}")
-    require(unavailable['hidden'] and unavailable['display'] == 'none' and unavailable['rect']['width'] == 0,
-            f"Occupied page can still be removed: {unavailable}")
+    unavailable = ui.js("const e=document.getElementById('vitrina-bookmarks-remove-page'),r=e.getBoundingClientRect();return {hidden:e.hidden,visibility:getComputedStyle(e).visibility,rect:r.toJSON(),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}")
+    require(unavailable['hidden'] and unavailable['visibility'] == 'hidden' and
+            unavailable['rect']['width'] == 24 and not unavailable['hit'],
+            f"Occupied page removal must be unavailable while retaining its fixed slot: {unavailable}")
     ui.click('vitrina-bookmarks-page-0')
     expected['activePage'] = 0
 

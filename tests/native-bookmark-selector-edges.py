@@ -81,8 +81,10 @@ def main():
                     data = {'theme': theme, 'rows': rows, 'count': count, **measure(ui, rows)}
                     receipt['cases'].append(data)
                     ui.capture(f'{theme}-{rows}-rows-{count}-pages')
-                    pages.require(data['actionRow']['top'] >= data['tabs']['rect']['bottom'] + 4 - .5,
-                                  f'{theme}: page actions are not below the selector block')
+                    pages.require(data['actionRow']['left'] >= data['tabs']['rect']['right'] + 4 - .5,
+                                  f'{theme}: page actions are not beside the selector block')
+                    pages.require(abs(data['toolbar']['height'] - rows * 28) < .5,
+                                  f'{theme}: selectors or actions increased bookmark toolbar height')
                     if rows == 1 and count == 2:
                         valid = len(data['actions']) == 2 and all(
                             abs(c['rect']['width'] - 24) < .5 and abs(c['rect']['height'] - 24) < .5 and
