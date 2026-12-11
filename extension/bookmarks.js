@@ -1,4 +1,4 @@
-/* Native bookmark rows. Load with Services.scriptloader.loadSubScript into a
+/* Native bookmark rows and pages. Load with Services.scriptloader.loadSubScript into a
  * scope containing Services and console; the browser chrome globals are read
  * from win. The parent owns themes/bookmarks.css as a per-window USER_SHEET.
  *
@@ -7,27 +7,47 @@
  * cleanup. VitrinaBookmarks.getState(win) -> detached snapshot or null.
  *
  * Profile preference: extensions.vitrina.bookmarks.rows stores JSON:
- * { version: 1, rowCount: 2, rows: { "bookmarkGUID": zeroBasedRow },
- *   columns: { "bookmarkGUID": zeroBasedColumn } }.
- * columns is optional for compatibility with the original packed layout.
+ * { version: 2, rowCount: 2, rows: { "bookmarkGUID": zeroBasedRow },
+ *   columns: { "bookmarkGUID": zeroBasedColumn }, pageCount: 1, activePage: 0,
+ *   pages: { "bookmarkGUID": zeroBasedPage } }.
+ * Legacy version 1 and optional columns remain readable without a setup write.
  * Valid bookmark GUIDs are exactly 12 URL-safe characters. Rows are bounded
  * to 1..12, with two rows by default. Missing GUIDs belong to row zero; positions are never identities.
- * Layout and cross-row local moves never create folders or reorder Places.
+ * Unmapped GUIDs belong to page zero. Rows are shared across all pages.
+ * Layout and cross-row/cross-page local moves never create folders or reorder Places.
  * Same-row rearrangement and incoming/copy transfers use native transactions.
  */
 "use strict";
 var VitrinaBookmarks = (() => {
   const windows = new WeakMap();
+  let pendingNativeTransfers = 0;
   const PREF = "extensions.vitrina.bookmarks.rows";
-  const MIN_ROWS = 1, DEFAULT_ROWS = 2, MAX_ROWS = 12, MAX_ENTRIES = 10000, MAX_COLUMNS = 20000;
+  const MIN_ROWS = 1, DEFAULT_ROWS = 2, MAX_ROWS = 12, MAX_PAGES = 64, MAX_ENTRIES = 10000, MAX_COLUMNS = 20000;
   const isGuid = guid => typeof guid === "string" && /^[A-Za-z0-9_-]{12}$/.test(guid);
+  function toRoman(number) {
+    const numerals = [[50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]];
+    let result = "";
+    for (const [value, numeral] of numerals) {
+      while (number >= value) { result += numeral; number -= value; }
+    }
+    return result;
+  }
   function readState() {
-    const state = { version: 1, rowCount: DEFAULT_ROWS, rows: Object.create(null), columns: Object.create(null) };
+    const state = { version: 2, rowCount: DEFAULT_ROWS, rows: Object.create(null), columns: Object.create(null), pageCount: 1, activePage: 0, pages: Object.create(null) };
     try {
       const raw = Services.prefs.getStringPref(PREF, "");
       if (raw.length > 1024 * 1024) return state;
       const value = JSON.parse(raw);
-      if (!value || value.version !== 1) return state;
+      if (!value || ![1, 2].includes(value.version)) return state;
+      if (value.version === 2) {
+        if (Number.isInteger(value.pageCount)) state.pageCount = Math.max(1, Math.min(MAX_PAGES, value.pageCount));
+        if (Number.isInteger(value.activePage)) state.activePage = Math.max(0, Math.min(state.pageCount - 1, value.activePage));
+        if (value.pages && typeof value.pages === "object" && !Array.isArray(value.pages)) {
+          for (const [guid, page] of Object.entries(value.pages)) {
+            if (isGuid(guid) && Number.isInteger(page)) state.pages[guid] = Math.max(0, Math.min(state.pageCount - 1, page));
+          }
+        }
+      }
       if (Number.isInteger(value.rowCount)) state.rowCount = Math.max(MIN_ROWS, Math.min(MAX_ROWS, value.rowCount));
       if (value.rows && typeof value.rows === "object" && !Array.isArray(value.rows)) {
         for (const [guid, row] of Object.entries(value.rows)) {
@@ -48,6 +68,7 @@ var VitrinaBookmarks = (() => {
     const items = doc.getElementById("PlacesToolbarItems");
     if (!items) return () => {};
     let state = readState(), disposed = false, timer = null, pendingBuild = null;
+    let pagePointerCommand = false, pagePointerTimer = null;
     const savedStyles = new Map();
     function style(item, key, value, priority = "") {
       if (!savedStyles.has(item)) savedStyles.set(item, new Map());
@@ -55,9 +76,113 @@ var VitrinaBookmarks = (() => {
       if (!saved.has(key)) saved.set(key, [item.style.getPropertyValue(key), item.style.getPropertyPriority(key)]);
       if (item.style.getPropertyValue(key) !== value || item.style.getPropertyPriority(key) !== priority) item.style.setProperty(key, value, priority);
     }
+    function labelReserve(item) {
+      const label = item.getAttribute("label") || item._placesNode?.title || "";
+      if (!label) return 0;
+      const text = item.querySelector?.(".toolbarbutton-text");
+      let width = 0;
+      if (text?.getBoundingClientRect) width = text.scrollWidth || text.getBoundingClientRect().width;
+      if (!(width > 0)) width = [...label].length * 8;
+      return Math.ceil(Math.max(width, 0));
+    }
     function schedule() {
       if (disposed || timer !== null) return;
       timer = win.setTimeout(() => { timer = null; render(); }, 0);
+    }
+    const pages = doc.createXULElement("hbox");
+    pages.id = "vitrina-bookmarks-pages";
+    pages.setAttribute("role", "group");
+    pages.setAttribute("aria-label", "Bookmark pages");
+    items.parentNode.insertBefore(pages, items);
+    const pageTabs = doc.createXULElement("vbox");
+    pageTabs.id = "vitrina-bookmarks-page-tabs";
+    pageTabs.setAttribute("role", "tablist");
+    pages.appendChild(pageTabs);
+    const pageActions = doc.createXULElement("vbox");
+    pageActions.id = "vitrina-bookmarks-page-actions";
+    pageActions.setAttribute("role", "group");
+    pages.appendChild(pageActions);
+    const pageButtons = [];
+    function pageControl(id, label, tooltip, command, parent = pageActions) {
+      const button = doc.createXULElement("toolbarbutton");
+      button.id = id;
+      button.setAttribute("label", label);
+      button.setAttribute("tooltiptext", tooltip);
+      button.setAttribute("aria-label", tooltip);
+      button.addEventListener("command", command);
+      parent.appendChild(button);
+      return { button, command };
+    }
+    const pagePlus = pageControl("vitrina-bookmarks-add-page", "+", "Add empty bookmark page", addPage);
+    const pageMinus = pageControl("vitrina-bookmarks-remove-page", "−", "Remove empty bookmark page", removePage);
+    function removePage() {
+      if (disposed || pendingNativeTransfers) return;
+      state = readState();
+      const occupied = occupiedPages();
+      if (!occupied || state.pageCount <= 1 || occupied.has(state.activePage)) return;
+      for (const [guid, page] of Object.entries(state.pages)) {
+        if (page === state.activePage) { delete state.pages[guid]; delete state.rows[guid]; delete state.columns[guid]; }
+        else if (page > state.activePage) state.pages[guid]--;
+      }
+      state.pageCount--;
+      state.activePage = Math.min(state.activePage, state.pageCount - 1);
+      savePageSelection();
+    }
+    function addPage() {
+      if (disposed) return;
+      state = readState();
+      if (state.pageCount >= MAX_PAGES) return;
+      state.activePage = state.pageCount++;
+      savePageSelection();
+    }
+    function selectPage(page, restoreFocus = false) {
+      if (disposed) return;
+      state = readState();
+      if (page < 0 || page >= state.pageCount || page === state.activePage) return;
+      state.activePage = page;
+      savePageSelection(restoreFocus);
+    }
+    function savePageSelection(restoreFocus = false) {
+      clearPageHover();
+      cancelFolderPress(); clearQueuedFolderPopup(); clearDrag();
+      const view = getView();
+      view?._clearOverFolder?.();
+      if (view?._dropIndicator) view._dropIndicator.collapsed = true;
+      const menu = view?._openedMenuButton;
+      if (menu?.open) menu.menupopup.hidePopup();
+      let focusedItem = doc.activeElement;
+      while (focusedItem && focusedItem.parentNode !== items) focusedItem = focusedItem.parentNode;
+      const moveFocus = restoreFocus && focusedItem?._placesNode && (state.pages[guidOf(focusedItem)] || 0) !== state.activePage;
+      Services.prefs.setStringPref(PREF, JSON.stringify(state));
+      render();
+      if (moveFocus) win.ToolbarKeyboardNavigator?._focusButton?.(pageButtons[state.activePage]?.button);
+    }
+    function renderPages() {
+      while (pageButtons.length < state.pageCount) {
+        const page = pageButtons.length;
+        const numeral = toRoman(page + 1);
+        const entry = pageControl(`vitrina-bookmarks-page-${page}`, numeral, `Bookmark page ${numeral}`, () => {
+          const restoreFocus = !pagePointerCommand;
+          pagePointerCommand = false;
+          if (pagePointerTimer !== null) win.clearTimeout(pagePointerTimer);
+          pagePointerTimer = null;
+          selectPage(page, restoreFocus);
+        }, pageTabs);
+        pageTabs.appendChild(entry.button);
+        pageButtons.push(entry);
+      }
+      while (pageButtons.length > state.pageCount) {
+        const { button, command } = pageButtons.pop();
+        button.removeEventListener("command", command); button.remove();
+      }
+      style(pages, "--vitrina-bookmark-rows", String(state.rowCount));
+      pageButtons.forEach(({ button }, page) => {
+        button.setAttribute("aria-pressed", String(page === state.activePage));
+        button.setAttribute("data-active", String(page === state.activePage));
+      });
+      pagePlus.button.disabled = state.pageCount >= MAX_PAGES;
+      const occupied = occupiedPages();
+      pageMinus.button.hidden = !occupied || state.pageCount <= 1 || occupied.has(state.activePage);
     }
     const plus = doc.createXULElement("toolbarbutton");
     plus.id = "vitrina-bookmarks-add-row";
@@ -82,16 +207,26 @@ var VitrinaBookmarks = (() => {
       controls.appendChild(button);
       return { button, command };
     });
-    function occupiedRows() {
+    function occupiedRows(page = null) {
       // Use the full Places result, not its lazily constructed visible prefix.
       const root = getView()?._resultNode;
       if (!root) return null;
       const occupied = new Set();
-      for (let i = 0; i < root.childCount; i++) occupied.add(state.rows[root.getChild(i).bookmarkGuid] || 0);
+      for (let i = 0; i < root.childCount; i++) {
+        const guid = root.getChild(i).bookmarkGuid;
+        if (page === null || (state.pages[guid] || 0) === page) occupied.add(state.rows[guid] || 0);
+      }
+      return occupied;
+    }
+    function occupiedPages() {
+      const root = getView()?._resultNode;
+      if (!root) return null;
+      const occupied = new Set();
+      for (let i = 0; i < root.childCount; i++) occupied.add(state.pages[root.getChild(i).bookmarkGuid] || 0);
       return occupied;
     }
     function removeRow(row) {
-      if (disposed) return;
+      if (disposed || pendingNativeTransfers) return;
       state = readState();
       const occupied = occupiedRows();
       if (!occupied || state.rowCount <= MIN_ROWS || row >= state.rowCount || occupied.has(row)) return;
@@ -114,6 +249,12 @@ var VitrinaBookmarks = (() => {
       for (const item of items.children) {
         if (!item._placesNode) continue;
         const cell = cells.get(guidOf(item));
+        style(item, "--vitrina-bookmark-label-reserve", `${labelReserve(item)}px`);
+        const inactive = (state.pages[guidOf(item)] || 0) !== state.activePage;
+        if (inactive) {
+          if (!item.hasAttribute("data-vitrina-bookmark-inactive")) item.setAttribute("data-vitrina-bookmark-inactive", "true");
+        } else if (item.hasAttribute("data-vitrina-bookmark-inactive")) item.removeAttribute("data-vitrina-bookmark-inactive");
+        style(item, "display", inactive ? "none" : item.localName === "toolbarseparator" ? "block" : "flex", "important");
         if (!cell) continue;
         const { row, column } = cell;
         style(item, "grid-row", String(row + 1), "important");
@@ -124,10 +265,16 @@ var VitrinaBookmarks = (() => {
         if (icon && item.getAttribute("image") !== icon) item.setAttribute("image", icon);
       }
       plus.disabled = state.rowCount >= MAX_ROWS;
+      renderPages();
       const occupied = occupiedRows();
+      const activeOccupied = occupiedRows(state.activePage);
       minuses.forEach(({ button }, row) => {
-        button.hidden = !occupied || state.rowCount <= MIN_ROWS || row >= state.rowCount || occupied.has(row);
+        button.hidden = !occupied || state.rowCount <= MIN_ROWS || row >= state.rowCount || activeOccupied.has(row);
+        button.disabled = !!occupied?.has(row);
+        const tooltip = button.disabled ? "This row contains bookmarks on another bookmark page" : "Remove empty bookmark row";
+        if (button.getAttribute("tooltiptext") !== tooltip) button.setAttribute("tooltiptext", tooltip);
       });
+      syncScroll();
     }
     function addRow() {
       if (state.rowCount >= MAX_ROWS) return;
@@ -138,6 +285,46 @@ var VitrinaBookmarks = (() => {
     }
     const toolbar = doc.getElementById("PersonalToolbar");
     const places = doc.getElementById("PlacesToolbar");
+    // Native anonymous scrollbar parts reject USER_SHEET rules. Keep the real
+    // Places scroll host and expose a separately styled, accessible range.
+    const scroll = doc.createElementNS("http://www.w3.org/1999/xhtml", "input");
+    scroll.id = "vitrina-bookmarks-scroll";
+    scroll.type = "range";
+    scroll.min = "0";
+    scroll.max = "0";
+    scroll.step = "any";
+    scroll.value = "0";
+    scroll.hidden = true;
+    scroll.setAttribute("aria-label", "Scroll bookmarks horizontally");
+    scroll.setAttribute("aria-controls", items.id);
+    places.appendChild(scroll);
+    function syncScroll() {
+      if (disposed) return;
+      const width = items.clientWidth || 0;
+      const extent = Math.max(0, (items.scrollWidth || 0) - width);
+      const rtl = win.getComputedStyle(items).direction === "rtl";
+      const value = Math.max(0, Math.min(extent, (items.scrollLeft || 0) * (rtl ? -1 : 1)));
+      scroll.max = String(extent);
+      scroll.value = String(value);
+      const hidden = !width || extent <= 1;
+      if (scroll.hidden !== hidden) scroll.hidden = hidden;
+      if (hidden) return;
+      const grid = items.getBoundingClientRect(), parent = places.getBoundingClientRect();
+      style(scroll, "--vitrina-scroll-left", `${grid.left - parent.left}px`);
+      style(scroll, "--vitrina-scroll-top", `${grid.bottom - parent.top}px`);
+      style(scroll, "--vitrina-scroll-width", `${grid.width}px`);
+      style(scroll, "--vitrina-scroll-thumb-width", `${Math.min(width, Math.max(28, width * width / (width + extent)))}px`);
+      style(scroll, "direction", rtl ? "rtl" : "ltr");
+    }
+    function scrollInput() {
+      if (disposed) return;
+      const rtl = win.getComputedStyle(items).direction === "rtl";
+      items.scrollLeft = Number(scroll.value) * (rtl ? -1 : 1);
+    }
+    scroll.addEventListener("input", scrollInput);
+    items.addEventListener("scroll", syncScroll);
+    const scrollResize = win.ResizeObserver ? new win.ResizeObserver(syncScroll) : null;
+    scrollResize?.observe(items);
     const getView = () => doc.getElementById("personal-bookmarks")?._placesView || places?._placesView;
     const guidOf = item => item?._placesNode?.bookmarkGuid;
     function nativeGuids() {
@@ -145,8 +332,8 @@ var VitrinaBookmarks = (() => {
       if (!root) return [...items.children].map(guidOf).filter(isGuid);
       return Array.from({ length: root.childCount }, (_, i) => root.getChild(i).bookmarkGuid).filter(isGuid);
     }
-    function layout() {
-      const guids = nativeGuids(), cells = new Map(), occupied = Array.from({ length: state.rowCount }, () => new Set());
+    function layout(page = state.activePage) {
+      const guids = nativeGuids().filter(guid => (state.pages[guid] || 0) === page), cells = new Map(), occupied = Array.from({ length: state.rowCount }, () => new Set());
       const reserve = (guid, column) => {
         const row = state.rows[guid] || 0;
         if (occupied[row].has(column)) return;
@@ -216,7 +403,7 @@ var VitrinaBookmarks = (() => {
         if (next) index = order.indexOf(next[0]);
         else if (rowCells.length) index = order.indexOf(rowCells.at(-1)[0]) + 1;
       }
-      return { row, column: boundary, index, folder, mode, anchorGuid, after };
+      return { page: state.activePage, row, column: boundary, index, folder, mode, anchorGuid, after };
     }
     function insertionPoint(hit) {
       return new win.PlacesInsertionPoint({ parentGuid: win.PlacesUtils.bookmarks.toolbarGuid, index: hit.index, orientation: -1 });
@@ -229,8 +416,65 @@ var VitrinaBookmarks = (() => {
       return helper.canDrop(insertionPoint(hit), dt);
     }
     function consume(event) { event.preventDefault(); event.stopImmediatePropagation(); }
+    let hoverPage = null, hoverPageTimer = null;
+    function clearPageHover() {
+      if (hoverPageTimer !== null) win.clearTimeout(hoverPageTimer);
+      hoverPage = hoverPageTimer = null;
+    }
+    function pageTarget(event) {
+      let target = event.originalTarget || event.target;
+      while (target && target !== pages) {
+        const page = pageButtons.findIndex(entry => entry.button === target);
+        if (page >= 0) return page;
+        target = target.parentNode;
+      }
+      return -1;
+    }
+    function pageClick(event) {
+      if (pageTarget(event) < 0) return;
+      pagePointerCommand = true;
+      if (pagePointerTimer !== null) win.clearTimeout(pagePointerTimer);
+      pagePointerTimer = win.setTimeout(() => { pagePointerTimer = null; pagePointerCommand = false; }, 0);
+    }
+    function wheelPage(event) {
+      // Folder popups are native scrollable views even when owned by this bar.
+      for (let node = event.originalTarget || event.target; node && node !== toolbar; node = node.parentNode) {
+        if (node.localName === "menupopup") return;
+      }
+      const deltaY = Number(event.deltaY), deltaX = Number(event.deltaX);
+      if (!Number.isFinite(deltaY) || !Number.isFinite(deltaX) || !deltaY || Math.abs(deltaY) <= Math.abs(deltaX)) return;
+      state = readState();
+      if (state.pageCount <= 1) return;
+      consume(event);
+      const page = Math.max(0, Math.min(state.pageCount - 1, state.activePage + (deltaY > 0 ? 1 : -1)));
+      if (page !== state.activePage) selectPage(page, false);
+    }
+    function dragleave(event) {
+      clearDrag();
+      const page = pageTarget(event);
+      if (page < 0 || !pageButtons[page].button.contains(event.relatedTarget)) clearPageHover();
+    }
+    function dragend() { clearPageHover(); clearDrag(); }
     function dragover(event) {
       clearDrag();
+      const page = pageTarget(event);
+      if (page >= 0) {
+        try {
+          if (!accept(event, { index: -1 })) { clearPageHover(); return; }
+          getView()._clearOverFolder?.();
+          consume(event);
+          if (page === state.activePage) { clearPageHover(); return; }
+          if (hoverPage !== page) {
+            clearPageHover(); hoverPage = page;
+            hoverPageTimer = win.setTimeout(() => {
+              hoverPageTimer = null; hoverPage = null;
+              selectPage(page, false);
+            }, 400);
+          }
+        } catch (error) { clearPageHover(); console.error("[Vitrina] Bookmark page drag rejected:", error); }
+        return;
+      }
+      clearPageHover();
       const hit = hitTest(event);
       if (!hit || hit.folder) return;
       try {
@@ -251,14 +495,22 @@ var VitrinaBookmarks = (() => {
       items.removeAttribute("data-vitrina-drop-column");
       items.removeAttribute("data-vitrina-drop-mode");
     }
-    function assignRows(guids, hit, previousCells = new Map()) {
+    function assignRows(guids, hit, previousCells, previousGuids) {
       if (disposed) return;
       state = readState();
+      if (hit.page >= state.pageCount) return;
       const row = Math.min(hit.row, state.rowCount - 1);
       let column = hit.column;
       const moving = [...new Set(guids.filter(isGuid))];
       if (!moving.length || column + moving.length > MAX_COLUMNS) return;
-      const cells = layout();
+      // Newly created/copied GUIDs briefly default to page zero in Places. They
+      // have no presentation source whose temporary packing should be saved.
+      const sourcePages = new Set(moving.filter(guid => previousGuids.has(guid))
+        .map(guid => state.pages[guid] || 0).filter(page => page !== hit.page));
+      for (const page of sourcePages) {
+        for (const [guid, cell] of layout(page)) state.columns[guid] = cell.column;
+      }
+      const cells = layout(hit.page);
       // Native insertion can temporarily pack a new item into row zero before
       // transaction completion. Preserve previously painted legacy cells.
       for (const [guid, cell] of previousCells) {
@@ -296,15 +548,15 @@ var VitrinaBookmarks = (() => {
         cells.set(guid, { row, column: next++ });
       }
       moving.forEach((guid, i) => cells.set(guid, { row, column: column + i }));
-      state.columns = Object.create(null);
       for (const [guid, cell] of cells) {
         state.columns[guid] = cell.column;
-        if (moving.includes(guid)) state.rows[guid] = cell.row;
+        if (moving.includes(guid)) { state.rows[guid] = cell.row; state.pages[guid] = hit.page; }
       }
       Services.prefs.setStringPref(PREF, JSON.stringify(state));
       render();
     }
     function drop(event) {
+      clearPageHover();
       const hit = hitTest(event);
       if (!hit || hit.folder) return;
       event.stopImmediatePropagation();
@@ -313,6 +565,7 @@ var VitrinaBookmarks = (() => {
         if (!accept(event, hit)) return;
         event.preventDefault();
         const previousCells = layout();
+        const previousGuids = new Set(nativeGuids());
         const dt = event.dataTransfer, helper = win.PlacesControllerDragHelper;
         const nodes = [], duplicates = new Map();
         let internal = true;
@@ -341,25 +594,34 @@ var VitrinaBookmarks = (() => {
         const hasBookmarklet = nodes.some(node => win.URL.parse(node.uri)?.protocol === "javascript:");
         if (!internal && hasBookmarklet) {
           if (nodes.length !== 1 || dt.mozItemCount !== 1) return;
-          Promise.resolve(helper.onDrop(insertionPoint(hit), dt, {
-            selectItems: guids => assignRows(guids, hit, previousCells),
+          trackNativeTransfer(() => helper.onDrop(insertionPoint(hit), dt, {
+            selectItems: guids => assignRows(guids, hit, previousCells, previousGuids),
           })).catch(error => console.error("[Vitrina] Bookmark drop failed:", error));
           return;
         }
         const guids = nodes.map(node => node.itemGuid);
         const localGuids = new Set(nativeGuids());
         const sameSession = nodes.every(node => node.instanceId === win.PlacesUtils.instanceId);
-        if (internal && sameSession && dt.dropEffect === "move" && guids.length && guids.every(guid => localGuids.has(guid)) && guids.some(guid => (state.rows[guid] || 0) !== hit.row)) {
-          assignRows(guids, hit, previousCells);
+        if (internal && sameSession && dt.dropEffect === "move" && guids.length && guids.every(guid => localGuids.has(guid)) && guids.some(guid => (state.rows[guid] || 0) !== hit.row || (state.pages[guid] || 0) !== hit.page)) {
+          assignRows(guids, hit, previousCells, previousGuids);
         } else {
           // Native onDrop() discards transaction GUIDs in Firefox 162. Use its
           // native transaction layer to retain exact created/copied identities.
-          Promise.resolve(win.PlacesUIUtils.handleTransferItems(nodes, insertionPoint(hit), ["copy", "link"].includes(dt.dropEffect), getView()))
-            .then(guids => { if (guids?.length) assignRows(guids, hit, previousCells); })
+          trackNativeTransfer(() => Promise.resolve(win.PlacesUIUtils.handleTransferItems(nodes, insertionPoint(hit), ["copy", "link"].includes(dt.dropEffect), getView()))
+            .then(guids => { if (guids?.length) assignRows(guids, hit, previousCells, previousGuids); }))
             .catch(error => console.error("[Vitrina] Bookmark drop failed:", error));
         }
       } catch (error) { console.error("[Vitrina] Bookmark drop failed:", error); }
       finally { getView()?._cleanupDragDetails?.(); }
+    }
+    function trackNativeTransfer(start) {
+      pendingNativeTransfers++;
+      try {
+        return Promise.resolve(start()).finally(() => { pendingNativeTransfers--; });
+      } catch (error) {
+        pendingNativeTransfers--;
+        throw error;
+      }
     }
     function suppressTooltip(event) {
       // bhTooltip inherits from PersonalToolbar: removing title/tooltiptext from
@@ -449,12 +711,17 @@ var VitrinaBookmarks = (() => {
     doc.addEventListener("keydown", folderKeyDown, true);
     const folderCancelEvents = ["pointercancel", "lostpointercapture", "dragend"];
     for (const type of folderCancelEvents) doc.addEventListener(type, cancelFolderPress, true);
-    win.addEventListener("blur", cancelFolderPress);
+    function onWindowBlur() { clearPageHover(); cancelFolderPress(); }
+    win.addEventListener("blur", onWindowBlur);
     doc.addEventListener("click", folderClick, true);
     toolbar.addEventListener("dragover", dragover, true);
     toolbar.addEventListener("drop", drop, true);
-    toolbar.addEventListener("dragleave", clearDrag, true);
-    toolbar.addEventListener("dragend", clearDrag, true);
+    toolbar.addEventListener("dragleave", dragleave, true);
+    toolbar.addEventListener("dragend", dragend, true);
+    toolbar.addEventListener("wheel", wheelPage, true);
+    pages.addEventListener("click", pageClick, true);
+    doc.addEventListener("dragend", dragend, true);
+    doc.addEventListener("drop", clearPageHover, true);
     plus.addEventListener("command", addRow);
     const prefObserver = { observe() { state = readState(); schedule(); } };
     Services.prefs.addObserver(PREF, prefObserver);
@@ -468,6 +735,10 @@ var VitrinaBookmarks = (() => {
       if (disposed) return;
       disposed = true;
       mutations.disconnect();
+      scrollResize?.disconnect();
+      items.removeEventListener("scroll", syncScroll);
+      scroll.removeEventListener("input", scrollInput);
+      scroll.remove();
       doc.removeEventListener("popupshowing", suppressTooltip, true);
       doc.removeEventListener("popupshowing", deferFolderPopup, true);
       toolbar.removeEventListener("dragstart", folderDragStart, true);
@@ -475,20 +746,29 @@ var VitrinaBookmarks = (() => {
       doc.removeEventListener("mouseup", folderMouseUp, true);
       doc.removeEventListener("keydown", folderKeyDown, true);
       for (const type of folderCancelEvents) doc.removeEventListener(type, cancelFolderPress, true);
-      win.removeEventListener("blur", cancelFolderPress);
+      win.removeEventListener("blur", onWindowBlur);
       doc.removeEventListener("click", folderClick, true);
       folderPress = null;
       clearQueuedFolderPopup();
       toolbar.removeEventListener("dragover", dragover, true);
       toolbar.removeEventListener("drop", drop, true);
-      toolbar.removeEventListener("dragleave", clearDrag, true);
-      toolbar.removeEventListener("dragend", clearDrag, true);
-      clearDrag();
+      toolbar.removeEventListener("dragleave", dragleave, true);
+      toolbar.removeEventListener("dragend", dragend, true);
+      toolbar.removeEventListener("wheel", wheelPage, true);
+      pages.removeEventListener("click", pageClick, true);
+      if (pagePointerTimer !== null) win.clearTimeout(pagePointerTimer);
+      pagePointerTimer = null; pagePointerCommand = false;
+      doc.removeEventListener("dragend", dragend, true);
+      doc.removeEventListener("drop", clearPageHover, true);
+      dragend();
       Services.prefs.removeObserver(PREF, prefObserver);
       if (timer !== null) win.clearTimeout(timer);
       win.removeEventListener("unload", cleanup);
       plus.removeEventListener("command", addRow);
       plus.remove();
+      for (const { button, command } of [...pageButtons, pagePlus, pageMinus]) button.removeEventListener("command", command);
+      pages.remove();
+      for (const item of items.children) item.removeAttribute("data-vitrina-bookmark-inactive");
       for (const { button, command } of minuses) button.removeEventListener("command", command);
       controls.remove();
       items.removeAttribute("data-vitrina-bookmark-rows");

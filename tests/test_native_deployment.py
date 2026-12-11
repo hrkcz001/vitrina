@@ -19,6 +19,36 @@ RUNNER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RUNNER)
 
 
+class DistributionCopyTests(unittest.TestCase):
+    def setUp(self):
+        scratch = Path(os.environ["LOCALAPPDATA"]) / "hermes/cache/scratch"
+        self.temp = tempfile.TemporaryDirectory(prefix="vitrina-copy-", dir=scratch)
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / "source"
+        self.source.mkdir()
+        (self.source / "application.ini").write_text("[App]\nVersion=163\n", encoding="utf-8")
+        self.target = self.root / "target"
+
+    def test_clean_distribution_gets_private_policy_directory(self):
+        RUNNER.copy_distribution_with_hardlinks(self.source, self.target)
+        self.assertTrue((self.target / "distribution").is_dir())
+        policy = self.target / "distribution/policies.json"
+        policy.write_text("{}", encoding="utf-8")
+        self.assertFalse((self.source / "distribution").exists())
+        self.assertEqual((self.target / "application.ini").read_bytes(),
+                         (self.source / "application.ini").read_bytes())
+
+    def test_existing_distribution_policy_is_not_inherited(self):
+        (self.source / "distribution").mkdir()
+        policy = self.source / "distribution/policies.json"
+        policy.write_text('{"policies":{"Foreign":true}}', encoding="utf-8")
+        RUNNER.copy_distribution_with_hardlinks(self.source, self.target)
+        self.assertTrue((self.target / "distribution").is_dir())
+        self.assertFalse((self.target / "distribution/policies.json").exists())
+        self.assertEqual(policy.read_text(encoding="utf-8"), '{"policies":{"Foreign":true}}')
+
+
 class NativeFirefoxConnectionTests(unittest.TestCase):
     def setUp(self):
         scratch = Path(os.environ["LOCALAPPDATA"]) / "hermes/cache/scratch"

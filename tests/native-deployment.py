@@ -65,6 +65,8 @@ def copy_distribution_with_hardlinks(source: Path, destination: Path) -> None:
     """Copy the real application tree cheaply, isolating distribution policy files."""
     source = source.resolve(strict=True)
     destination.mkdir(parents=True)
+    # Official installers need not include distribution; every fixture owns it.
+    (destination / "distribution").mkdir()
     for current, dirs, files in os.walk(source, followlinks=False):
         current_path = Path(current)
         relative = current_path.relative_to(source)
@@ -208,8 +210,10 @@ class GlobalFirefoxSnapshot:
 
 
 class NativeFirefox:
-    def __init__(self, executable: Path, profile: Path, log_path: Path, timeout: int):
+    def __init__(self, executable: Path, profile: Path, log_path: Path, timeout: int,
+                 headless: bool = True):
         self.executable = executable
+        self.headless = headless
         self.profile = profile
         self.log_path = log_path
         self.timeout = timeout
@@ -224,8 +228,10 @@ class NativeFirefox:
             port = sock.getsockname()[1]
         with (self.profile / "user.js").open("a", encoding="utf-8") as prefs:
             prefs.write(f'\nuser_pref("marionette.port", {port});\n')
-        command = [str(self.executable), "-no-remote", "-profile", str(self.profile),
-                   "-headless", "-marionette", "-remote-allow-system-access"]
+        command = [str(self.executable), "-no-remote", "-profile", str(self.profile)]
+        if self.headless:
+            command.append("-headless")
+        command += ["-marionette", "-remote-allow-system-access"]
         self.log = self.log_path.open("w", encoding="utf-8", errors="replace")
         environment = os.environ.copy()
         environment["MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"] = "1"

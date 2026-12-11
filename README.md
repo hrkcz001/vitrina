@@ -103,8 +103,25 @@ Never copy an XPI over a running profile's locked extension file.
   curated palette / deterministic per-domain color)
 - Click on the active tab focuses the URL bar (Min-browser behavior)
 - Pinned extension buttons deck
-- Multi-row wrapping bookmarks toolbar (icons only, hover to reveal labels)
+- Bookmark pages with shared explicit rows, sparse icon positions and native hover labels
 - Themes: `ink` (ink & glass) and `gloss` (monochrome gloss)
+
+### Bookmark pages
+
+Square Roman-numeral page buttons on the far left fill vertically, then start
+another column when they reach the shared row count. Their separate action
+column keeps `+` and `−` out of the numbered grid. The left `+` creates and
+selects an empty page; its `−` removes only the selected empty page. Existing
+bookmarks and their exact row/column positions remain on page I when upgrading.
+
+To move a bookmark or folder to another page, drag it over that page's number,
+wait for the page to switch, then drop into the target cell. Native Places
+identities, folder contents and the layout on other pages stay intact.
+
+The right `+` adds a row to every page. A row's `−` removes it only when empty
+across all pages. A dimmed `−` means the current page is empty there but another
+page still contains bookmarks; its tooltip explains why removal is blocked.
+Page selection and layout persist in the Firefox profile.
 
 ## Development
 
@@ -128,7 +145,7 @@ See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the phased refactor plan
 
 ## Author
 
-Hermes Agent, maintained by Andrej Morozov.
+Andrej Morozov, with AI assistance.
 
 ## License
 

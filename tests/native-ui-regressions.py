@@ -67,6 +67,7 @@ def main():
                 m.actions.perform([{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": actions}])
                 time.sleep(0.3)
 
+            wait("return window.gBrowserInit?.delayedStartupFinished===true")
             if args.previous_xpi:
                 browser.install_manual_xpi(args.previous_xpi)
                 browser.wait_for_addon(args.previous_version, 60)
@@ -99,12 +100,12 @@ def main():
             assert state == {"rows": 1, "display": "none"}, state
             m.find_element("id", "vitrina-bookmarks-add-row").click()
             wait("return document.getElementById('PlacesToolbarItems').style.getPropertyValue('--vitrina-bookmark-rows')==='2'")
-            screenshot("add-row-rounded-trapezoid")
+            screenshot("add-row-square")
             shape = m.execute_script("const e=document.getElementById('vitrina-bookmarks-add-row'),s=getComputedStyle(e,'::before'),r=e.getBoundingClientRect();return {slot:[r.width,r.height],rect:r.toJSON(),clipPath:s.clipPath,background:s.backgroundColor,display:s.display,transform:s.transform,labelTransform:getComputedStyle(e.querySelector('.toolbarbutton-text')).transform}")
-            assert shape["slot"] == [24, 28] and shape["clipPath"].startswith("path("), shape
-            assert shape["transform"] == "matrix(1, 0, 0, -1, 0, 0)" and shape["labelTransform"] == "none", shape
+            assert shape["slot"] == [24, 24] and shape["clipPath"] == "none", shape
+            assert shape["transform"] == "none" and shape["labelTransform"] == "none", shape
             receipt["addRowShape"] = shape
-            receipt["checks"].append("trusted minus/plus clicks persist rows and hide minus at one occupied row; plus shape is a rounded trapezoid")
+            receipt["checks"].append("trusted minus/plus clicks persist rows and hide minus at one occupied row; row plus is a compact square")
 
             popup_url = m.execute_script("return WebExtensionPolicy.getByID('vitrina@local').getURL('popup/popup.html')")
             m.set_context("content")
