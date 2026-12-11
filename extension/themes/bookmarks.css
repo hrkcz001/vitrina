@@ -6,6 +6,8 @@
   --vitrina-bookmark-row-height: 28px;
   --vitrina-bookmark-cell-width: 32px;
   --vitrina-bookmark-control-width: 24px;
+  --vitrina-bookmark-page-size: 22px;
+  --vitrina-bookmark-page-gap: 4px;
   --vitrina-bookmark-inline-padding: 6px;
   /* The native one-row maximum otherwise clips extra rows in Gloss. */
   height: auto !important;
@@ -162,19 +164,22 @@
   }
 }
 
-/* Roman tabs wrap top-to-bottom independently of the action column. Match the
+/* Roman tabs wrap top-to-bottom above separate row-style actions. Match the
  * theme's native hbox selector so it cannot turn this flex wrapper into block. */
 #vitrina-bookmarks-pages,
 #PlacesToolbar > hbox#vitrina-bookmarks-pages {
   display: flex !important;
+  flex-direction: column !important;
+  gap: var(--vitrina-bookmark-page-gap) !important;
   order: -1 !important;
   flex: 0 1 auto !important;
   width: max-content !important;
-  min-width: calc(var(--vitrina-bookmark-row-height) * 2) !important;
+  min-width: var(--vitrina-bookmark-control-width) !important;
   max-width: 35% !important;
   height: auto !important;
   align-items: flex-start !important;
   margin: 0 !important;
+  margin-inline-end: var(--vitrina-bookmark-inline-padding) !important;
   padding: 0 !important;
   overflow: visible !important;
   -moz-window-dragging: no-drag !important;
@@ -183,10 +188,12 @@
 #vitrina-bookmarks-page-tabs {
   display: grid !important;
   flex: 0 1 auto !important;
-  min-width: var(--vitrina-bookmark-row-height) !important;
-  grid-template-rows: repeat(var(--vitrina-bookmark-rows), var(--vitrina-bookmark-row-height)) !important;
-  grid-auto-columns: var(--vitrina-bookmark-row-height) !important;
+  min-width: var(--vitrina-bookmark-page-size) !important;
+  max-width: 100% !important;
+  grid-template-rows: repeat(var(--vitrina-bookmark-rows), var(--vitrina-bookmark-page-size)) !important;
+  grid-auto-columns: var(--vitrina-bookmark-page-size) !important;
   grid-auto-flow: column !important;
+  gap: var(--vitrina-bookmark-page-gap) !important;
   width: max-content !important;
   height: auto !important;
   overflow-x: auto !important;
@@ -200,14 +207,13 @@
 }
 
 #vitrina-bookmarks-page-actions {
-  display: grid !important;
+  display: flex !important;
+  flex-direction: row !important;
   flex: 0 0 auto !important;
-  grid-template-rows: repeat(var(--vitrina-bookmark-rows), var(--vitrina-bookmark-row-height)) !important;
-  grid-auto-columns: var(--vitrina-bookmark-row-height) !important;
-  grid-auto-flow: column !important;
+  gap: var(--vitrina-bookmark-page-gap) !important;
   align-items: center !important;
   width: max-content !important;
-  height: calc(var(--vitrina-bookmark-rows) * var(--vitrina-bookmark-row-height)) !important;
+  height: auto !important;
   overflow: visible !important;
 }
 
@@ -218,13 +224,10 @@
   align-items: center !important;
   justify-content: center !important;
   box-sizing: border-box !important;
-  width: var(--vitrina-bookmark-row-height) !important;
-  height: var(--vitrina-bookmark-row-height) !important;
   min-width: 0 !important;
   min-height: 0 !important;
   margin: 0 !important;
   padding: 0 !important;
-  border: 1px solid currentColor !important;
   border-radius: 5px !important;
   background: transparent !important;
   color: inherit !important;
@@ -232,20 +235,36 @@
 }
 
 #vitrina-bookmarks-page-tabs > toolbarbutton {
-  font-family: Cambria, Georgia, serif !important;
-  font-size: 16px !important;
-  font-weight: 800 !important;
+  width: var(--vitrina-bookmark-page-size) !important;
+  height: var(--vitrina-bookmark-page-size) !important;
+  border: 1px solid rgb(255 255 255 / 22%) !important;
+  color: rgb(255 255 255 / 58%) !important;
+  font-family: "Times New Roman", "Liberation Serif", serif !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
 }
 
 #vitrina-bookmarks-page-actions > toolbarbutton {
+  position: relative !important;
+  isolation: isolate !important;
+  flex: 0 0 var(--vitrina-bookmark-control-width) !important;
+  width: var(--vitrina-bookmark-control-width) !important;
+  height: var(--vitrina-bookmark-control-width) !important;
+  border: none !important;
+  border-radius: 4px !important;
   font-size: 18px !important;
-  font-weight: 600 !important;
+  font-weight: 400 !important;
 }
 
 #vitrina-bookmarks-page-tabs > toolbarbutton:hover:not([disabled="true"]),
-#vitrina-bookmarks-page-actions > toolbarbutton:hover:not([disabled="true"]),
 #vitrina-bookmarks-page-tabs > toolbarbutton[data-active="true"] {
   background: var(--toolbarbutton-hover-background, rgb(128 128 128 / 20%)) !important;
+}
+
+#vitrina-bookmarks-page-tabs > toolbarbutton[data-active="true"] {
+  color: rgb(255 255 255 / 76%) !important;
+  border-color: rgb(255 255 255 / 40%) !important;
 }
 
 #vitrina-bookmarks-page-tabs > toolbarbutton > .toolbarbutton-text,
@@ -370,7 +389,8 @@
   display: none !important;
 }
 
-#vitrina-bookmarks-row-controls > .vitrina-bookmarks-remove-row:hover:not([disabled="true"]) {
+#vitrina-bookmarks-row-controls > .vitrina-bookmarks-remove-row:hover:not([disabled="true"]),
+#vitrina-bookmarks-remove-page:hover:not([disabled="true"]) {
   background: var(--toolbarbutton-hover-background, rgb(128 128 128 / 20%)) !important;
 }
 
@@ -401,7 +421,8 @@
   color: inherit !important;
 }
 
-#vitrina-bookmarks-add-row::before {
+#vitrina-bookmarks-add-row::before,
+#vitrina-bookmarks-add-page::before {
   content: "" !important;
   position: absolute !important;
   inset: 0 !important;
@@ -415,13 +436,16 @@
   transition: background 0.15s ease-out, box-shadow 0.15s ease-out !important;
 }
 
-#vitrina-bookmarks-add-row:hover:not([disabled="true"])::before {
+#vitrina-bookmarks-add-row:hover:not([disabled="true"])::before,
+#vitrina-bookmarks-add-page:hover:not([disabled="true"])::before {
   background: var(--vitrina-bookmark-hover-background, var(--toolbarbutton-hover-background)) !important;
   box-shadow: var(--vitrina-bookmark-hover-shadow, none) !important;
 }
 
 
 #vitrina-bookmarks-add-row > .toolbarbutton-text,
+#vitrina-bookmarks-add-page > .toolbarbutton-text,
+#vitrina-bookmarks-remove-page > .toolbarbutton-text,
 #vitrina-bookmarks-row-controls > .vitrina-bookmarks-remove-row > .toolbarbutton-text {
   display: block !important;
   position: relative !important;
@@ -433,7 +457,8 @@
 }
 
 /* Optical correction for the plus glyph, without moving its square hit slot. */
-#vitrina-bookmarks-add-row > .toolbarbutton-text {
+#vitrina-bookmarks-add-row > .toolbarbutton-text,
+#vitrina-bookmarks-add-page > .toolbarbutton-text {
   top: -1px !important;
 }
 

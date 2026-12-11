@@ -22,9 +22,10 @@ var VitrinaBookmarks = (() => {
   const windows = new WeakMap();
   let pendingNativeTransfers = 0;
   const PREF = "extensions.vitrina.bookmarks.rows";
-  const MIN_ROWS = 1, DEFAULT_ROWS = 2, MAX_ROWS = 12, MAX_PAGES = 64, MAX_ENTRIES = 10000, MAX_COLUMNS = 20000;
+  const MIN_ROWS = 1, DEFAULT_ROWS = 2, MAX_ROWS = 12, MAX_PAGES = 12, MAX_ENTRIES = 10000, MAX_COLUMNS = 20000;
   const isGuid = guid => typeof guid === "string" && /^[A-Za-z0-9_-]{12}$/.test(guid);
   function toRoman(number) {
+    if (number === 8) return "IIX";
     const numerals = [[50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]];
     let result = "";
     for (const [value, numeral] of numerals) {
@@ -61,6 +62,19 @@ var VitrinaBookmarks = (() => {
       }
     } catch { /* Missing or invalid data uses safe defaults without rewriting it. */ }
     return state;
+  }
+  function writeState(state) {
+    const raw = Services.prefs.getStringPref(PREF, "");
+    let overflow = false;
+    try {
+      const previous = raw.length <= 1024 * 1024 ? JSON.parse(raw) : null;
+      overflow = previous?.version === 2 && Number.isInteger(previous.pageCount) && previous.pageCount > MAX_PAGES;
+    } catch { /* Invalid preferences have no valid overflow layout to preserve. */ }
+    // The new cap merges old pages into XII. Keep the exact original before
+    // that first write; failure to save recovery must leave the source intact.
+    const backup = PREF + ".beforePageLimit12";
+    if (overflow && !Services.prefs.prefHasUserValue(backup)) Services.prefs.setStringPref(backup, raw);
+    Services.prefs.setStringPref(PREF, JSON.stringify(state));
   }
   function setup(win) {
     if (windows.has(win)) return windows.get(win).cleanup;
@@ -153,7 +167,7 @@ var VitrinaBookmarks = (() => {
       let focusedItem = doc.activeElement;
       while (focusedItem && focusedItem.parentNode !== items) focusedItem = focusedItem.parentNode;
       const moveFocus = restoreFocus && focusedItem?._placesNode && (state.pages[guidOf(focusedItem)] || 0) !== state.activePage;
-      Services.prefs.setStringPref(PREF, JSON.stringify(state));
+      writeState(state);
       render();
       if (moveFocus) win.ToolbarKeyboardNavigator?._focusButton?.(pageButtons[state.activePage]?.button);
     }
@@ -235,7 +249,7 @@ var VitrinaBookmarks = (() => {
         else if (assigned > row) state.rows[guid]--;
       }
       state.rowCount--;
-      Services.prefs.setStringPref(PREF, JSON.stringify(state));
+      writeState(state);
       render();
     }
     function render() {
@@ -280,7 +294,7 @@ var VitrinaBookmarks = (() => {
       if (state.rowCount >= MAX_ROWS) return;
       state = readState();
       state.rowCount++;
-      Services.prefs.setStringPref(PREF, JSON.stringify(state));
+      writeState(state);
       render();
     }
     const toolbar = doc.getElementById("PersonalToolbar");
@@ -552,7 +566,7 @@ var VitrinaBookmarks = (() => {
         state.columns[guid] = cell.column;
         if (moving.includes(guid)) { state.rows[guid] = cell.row; state.pages[guid] = hit.page; }
       }
-      Services.prefs.setStringPref(PREF, JSON.stringify(state));
+      writeState(state);
       render();
     }
     function drop(event) {

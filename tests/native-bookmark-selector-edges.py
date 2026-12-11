@@ -25,6 +25,7 @@ def measure(ui, rows):
       return {tabs:{rect:tabs.getBoundingClientRect().toJSON(),clientHeight:tabs.clientHeight,
           offsetHeight:tabs.offsetHeight,scrollWidth:tabs.scrollWidth,clientWidth:tabs.clientWidth},
         toolbar:toolbar.getBoundingClientRect().toJSON(),
+        actionRow:actions.getBoundingClientRect().toJSON(),
         actions:[...actions.children].filter(e=>!e.hidden).map(e=>({id:e.id,rect:e.getBoundingClientRect().toJSON()})),
         bottom:[...tabs.children].filter((e,i)=>i%arguments[0]===arguments[0]-1).slice(0,2).map(e=>{
           const r=e.getBoundingClientRect(),t=document.elementFromPoint(r.x+r.width/2,r.bottom-2);
@@ -68,7 +69,7 @@ def main():
                 ui.m.find_element('id', 'theme-' + theme).click()
                 ui.m.set_context('chrome')
                 ui.wait("return getComputedStyle(document.documentElement).getPropertyValue('--vitrina-theme').trim()===arguments[0]", [theme])
-                for rows, count in ((1, 2), (3, 64)):
+                for rows, count in ((1, 2), (1, 12), (3, 12)):
                     ui.js("""
                       const p=window.__bookmarkPagesProbe,s={version:2,rowCount:arguments[0],pageCount:arguments[1],
                         activePage:arguments[1]-1,rows:{},columns:{},pages:{}};
@@ -79,13 +80,15 @@ def main():
                     ui.settle()
                     data = {'theme': theme, 'rows': rows, 'count': count, **measure(ui, rows)}
                     receipt['cases'].append(data)
-                    ui.capture(f'{theme}-{rows}-rows')
-                    if rows == 1:
+                    ui.capture(f'{theme}-{rows}-rows-{count}-pages')
+                    pages.require(data['actionRow']['top'] >= data['tabs']['rect']['bottom'] + 4 - .5,
+                                  f'{theme}: page actions are not below the selector block')
+                    if rows == 1 and count == 2:
                         valid = len(data['actions']) == 2 and all(
-                            abs(c['rect']['width'] - 28) < .5 and abs(c['rect']['height'] - 28) < .5 and
+                            abs(c['rect']['width'] - 24) < .5 and abs(c['rect']['height'] - 24) < .5 and
                             c['rect']['bottom'] <= data['toolbar']['bottom'] for c in data['actions'])
                         if not valid:
-                            receipt['errors'].append(f'{theme}: one-row actions must both be usable 28px squares')
+                            receipt['errors'].append(f'{theme}: one-row actions must both be usable 24px squares')
                         else:
                             ui.click('vitrina-bookmarks-remove-page')
                             ui.wait("return window.__bookmarkPagesProbe.state().pageCount===1")
@@ -93,12 +96,15 @@ def main():
                             ui.wait("return window.__bookmarkPagesProbe.state().pageCount===2")
                     else:
                         tabs = data['tabs']
-                        pages.require(tabs['scrollWidth'] > tabs['clientWidth'], 'Overflow fixture did not actually overflow')
+                        if rows == 1:
+                            pages.require(tabs['scrollWidth'] > tabs['clientWidth'], 'Overflow fixture did not actually overflow')
+                        else:
+                            pages.require(tabs['scrollWidth'] == tabs['clientWidth'], 'Twelve three-row selectors must fit without horizontal overflow')
                         if not all(c['edgeHit'] for c in data['bottom']):
                             receipt['errors'].append(f'{theme}: horizontal selector scrollbar clips the final row edge')
                         else:
                             ui.click(data['bottom'][0]['id'])
-                            ui.wait("return window.__bookmarkPagesProbe.state().activePage===2")
+                            ui.wait("return window.__bookmarkPagesProbe.state().activePage===arguments[0]", [rows-1])
                     ui.receipt['checks'].append(f'{theme}: measured {rows}-row selector edge case')
                 ui.m.set_context('content')
         pages.require(not receipt['errors'], '; '.join(receipt['errors']))

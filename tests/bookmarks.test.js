@@ -154,6 +154,85 @@ test("new bookmark pages start empty and switching restores the exact legacy lay
   assert.equal(f.api.getState(f.win).pageCount, 2);
 });
 
+test("twelve bookmark page labels use the requested compact IIX spelling", () => {
+  const f = fixture(JSON.stringify({version:2,rowCount:2,pageCount:12,activePage:0}));
+  const cleanup = f.api.setup(f.win); f.flush();
+  const expected = ["I","II","III","IV","V","VI","VII","IIX","IX","X","XI","XII"];
+  assert.deepEqual(expected.map((_, page) => pageAt(f,page).getAttribute("label")), expected);
+  assert.equal(pageAt(f,7).getAttribute("aria-label"), "Bookmark page IIX");
+  cleanup();
+});
+
+test("bookmark pages stop at twelve without rewriting or dropping native bookmarks", () => {
+  const raw = JSON.stringify({version:2,rowCount:2,pageCount:99,activePage:98,
+    pages:{[A]:0,[B]:63},rows:{[A]:1,[B]:0},columns:{[A]:8,[B]:4}});
+  const f = fixture(raw), native = [...f.items.children];
+  const cleanup = f.api.setup(f.win); f.flush();
+  const state = f.api.getState(f.win);
+  assert.equal(state.pageCount, 12, "saved page count is bounded like rows");
+  assert.equal(state.activePage, 11);
+  assert.deepEqual({...state.pages}, {[A]:0,[B]:11}, "overflow pages stay reachable on the last page");
+  assert.deepEqual({...state.rows}, {[A]:1,[B]:0});
+  assert.deepEqual({...state.columns}, {[A]:8,[B]:4});
+  assert.deepEqual(f.items.children, native, "no native identity or order changes");
+  assert.equal(native[1].style.getPropertyValue("display"), "flex");
+  assert.equal(f.prefs.value, raw, "setup does not migrate persisted bytes eagerly");
+  const plus = f.doc.getElementById("vitrina-bookmarks-add-page");
+  assert.equal(plus.disabled, true);
+  plus.emit("command"); f.flush();
+  assert.equal(f.api.getState(f.win).pageCount, 12);
+  assert.equal(f.prefs.writes, 0, "stale plus cannot create a thirteenth page");
+  assert.equal(pageAt(f, 12), null);
+  cleanup();
+});
+
+test("legacy overflow is backed up exactly before any explicit layout write", async () => {
+  const key = PREF + ".beforePageLimit12";
+  for (const action of ["select", "addRow", "removeRow", "drop"]) {
+    const raw = JSON.stringify({version:2,rowCount:3,pageCount:64,activePage:63,
+      pages:{[A]:12,[B]:63},rows:{[A]:0,[B]:0},columns:{[A]:4,[B]:4}},null,2) + "\n";
+    const f = fixture(raw); nativeTransfer(f);
+    const backups = new Map(), writes = [], read = f.prefs.getStringPref, save = f.prefs.setStringPref.bind(f.prefs);
+    f.prefs.prefHasUserValue = name => backups.has(name);
+    f.prefs.getStringPref = (name, fallback) => name === PREF ? read() : backups.get(name) ?? fallback;
+    f.prefs.setStringPref = (name, value) => {
+      writes.push(name);
+      if (name === PREF) save(name,value); else backups.set(name,value);
+    };
+    const cleanup = f.api.setup(f.win); f.flush();
+    assert.equal(f.prefs.value,raw);
+    assert.equal(backups.size,0,"setup must not write a backup or migrate the preference");
+    if (action === "select") pageAt(f,0).emit("command");
+    if (action === "addRow") f.doc.getElementById("vitrina-bookmarks-add-row").emit("command");
+    if (action === "removeRow") minusAt(f,1).emit("command");
+    if (action === "drop") f.toolbar.emit("drop",{target:f.items,clientX:176,clientY:42,dataTransfer:transfer([{itemGuid:A}])});
+    await settle(f);
+    assert.equal(backups.get(key),raw,action+": preserve original page separation and exact colliding cells");
+    assert.equal(writes[0],key,"recovery snapshot must precede the clamped state write");
+    assert.equal(JSON.parse(f.prefs.value).pageCount,12);
+    pageAt(f,1).emit("command"); f.flush();
+    assert.equal(backups.get(key),raw,"later commands must not overwrite the recovery snapshot");
+    cleanup();
+    f.api.setup(f.win); f.flush();
+    assert.equal(backups.get(key),raw,"recovery snapshot survives module reinitialization");
+  }
+});
+
+test("a failed overflow recovery write leaves the original preference intact", () => {
+  const raw = JSON.stringify({version:2,rowCount:2,pageCount:64,activePage:63,pages:{[A]:63}});
+  const f = fixture(raw), save = f.prefs.setStringPref.bind(f.prefs);
+  f.prefs.prefHasUserValue = () => false;
+  f.prefs.setStringPref = (name,value) => {
+    if (name === PREF + ".beforePageLimit12") throw Error("recovery preference locked");
+    save(name,value);
+  };
+  const cleanup = f.api.setup(f.win); f.flush();
+  assert.throws(() => pageAt(f,0).emit("command"), /recovery preference locked/);
+  assert.equal(f.prefs.value,raw);
+  assert.equal(f.prefs.writes,0);
+  cleanup();
+});
+
 test("long bookmark measurement reads text width without mutating observed label styles", () => {
   const f = fixture();
   const text = new Element("label");
@@ -674,6 +753,44 @@ test("vertical wheel on the bookmark bar selects adjacent pages without wrapping
   assert.equal(f.toolbar.listeners.get("wheel").size, 0, "wheel handler is detached on cleanup");
   assert.equal(wheel(100).defaultPrevented, undefined);
   assert.equal(f.prefs.writes, firstWrites);
+});
+
+test("wheel selects the drop page without ending the held bookmark or folder drag", async () => {
+  for (const folder of [false, true]) {
+    const f = fixture(JSON.stringify({version:2,rowCount:2,pageCount:3,activePage:0,
+      rows:{[A]:0,[B]:1},columns:{[A]:0,[B]:4}}));
+    nativeTransfer(f);
+    const source = f.items.children[0], native = [...f.items.children];
+    if (folder) source._placesNode.folder = true;
+    const dt = transfer([{itemGuid:A}]);
+    const session = {sourceNode:source,dataTransfer:dt};
+    let ended = 0;
+    session.endDragSession = () => ended++;
+    f.win.windowUtils = {dragSession:session};
+    f.view._draggedElt = source;
+    const cleanup = f.api.setup(f.win); f.flush();
+    for (const [deltaY,page] of [[120,1],[-120,0],[120,1]]) {
+      f.toolbar.emit("dragover",{target:f.items,clientX:176,clientY:14,dataTransfer:dt});
+      const event = f.toolbar.emit("wheel",{target:f.items,deltaY,deltaX:0,buttons:1});
+      f.flush();
+      assert.equal(event.defaultPrevented,true);
+      assert.equal(f.api.getState(f.win).activePage,page);
+      assert.equal(f.win.windowUtils.dragSession,session);
+      assert.equal(f.view._draggedElt,source);
+      assert.equal(dt.dropEffect,"move");
+      assert.equal(ended,0);
+    }
+    f.toolbar.emit("drop",{target:f.items,clientX:176,clientY:14,dataTransfer:dt});
+    await settle(f);
+    const state = f.api.getState(f.win);
+    assert.equal(state.pages[A],1);
+    assert.equal(state.columns[A],5);
+    assert.equal(state.rows[A],0);
+    assert.equal(state.columns[B],4);
+    assert.equal(state.rows[B],1);
+    assert.deepEqual(f.items.children,native);
+    cleanup();
+  }
 });
 
 test("one bookmark page leaves vertical wheel handling native without writing preferences", () => {

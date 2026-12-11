@@ -11,18 +11,19 @@ function declarations(selector) {
 }
 // Contract tests only: real XUL layout, clipping, specificity and hit testing
 // must also be exercised by the parent in its disposable Firefox profile.
-test("page selectors fill square tracks vertically and hidden pages never paint", () => {
+test("compact page selectors have spaced tracks and hidden pages never paint", () => {
   const pages=declarations('#vitrina-bookmarks-pages');
   assert.match(pages,/display:\s*flex\s*!important/);
   assert.match(pages,/order:\s*-1\s*!important/);
   const tabs=declarations('#vitrina-bookmarks-page-tabs');
   assert.match(tabs,/display:\s*grid\s*!important/);
-  assert.match(tabs,/grid-template-rows:\s*repeat\(var\(--vitrina-bookmark-rows\),\s*var\(--vitrina-bookmark-row-height\)\)/);
+  assert.match(tabs,/grid-template-rows:\s*repeat\(var\(--vitrina-bookmark-rows\),\s*var\(--vitrina-bookmark-page-size\)\)/);
   assert.match(tabs,/grid-auto-flow:\s*column\s*!important/);
-  assert.match(tabs,/grid-auto-columns:\s*var\(--vitrina-bookmark-row-height\)/);
+  assert.match(tabs,/grid-auto-columns:\s*var\(--vitrina-bookmark-page-size\)/);
   const button=declarations('#vitrina-bookmarks-page-tabs > toolbarbutton');
-  assert.match(button,/width:\s*var\(--vitrina-bookmark-row-height\)/);
-  assert.match(button,/height:\s*var\(--vitrina-bookmark-row-height\)/);
+  assert.match(button,/width:\s*var\(--vitrina-bookmark-page-size\)/);
+  assert.match(button,/height:\s*var\(--vitrina-bookmark-page-size\)/);
+  assert.match(tabs,/gap:\s*var\(--vitrina-bookmark-page-gap\)\s*!important/);
   assert.match(declarations('#vitrina-bookmarks-page-tabs > toolbarbutton[hidden]'),/display:\s*none\s*!important/);
   assert.match(declarations('#vitrina-bookmarks-page-actions > toolbarbutton[hidden]'),/display:\s*none\s*!important/);
   assert.match(declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > [data-vitrina-bookmark-inactive="true"]'),/display:\s*none\s*!important/);
@@ -31,25 +32,29 @@ test("page selectors fill square tracks vertically and hidden pages never paint"
   assert.doesNotMatch(disabled,/pointer-events:\s*none/,"disabled row minus still has a hover tooltip");
 });
 
-test("bookmark page tabs are distinct Roman numeral controls and actions stay in a fixed column", () => {
-  const tabs = declarations('#vitrina-bookmarks-page-tabs');
-  assert.match(tabs, /display:\s*grid\s*!important/);
-  assert.match(tabs, /grid-auto-flow:\s*column\s*!important/);
+test("page actions sit below compact muted Roman tabs with the existing row-control paint", () => {
+  const pages = declarations('#vitrina-bookmarks-pages');
+  assert.match(pages, /flex-direction:\s*column\s*!important/);
+  assert.match(pages, /gap:\s*var\(--vitrina-bookmark-page-gap\)\s*!important/);
   const tab = declarations('#vitrina-bookmarks-page-tabs > toolbarbutton');
-  assert.match(tab, /border:\s*1px\s+solid\s+currentColor\s*!important/);
-  assert.match(tab, /font-family:\s*[^;]*Cambria[^;]*Georgia[^;]*serif/);
-  assert.match(tab, /font-weight:\s*800\s*!important/);
+  assert.match(tab, /border:\s*1px\s+solid\s+rgb\(255 255 255 \/ 22%\)\s*!important/);
+  assert.match(tab, /color:\s*rgb\(255 255 255 \/ 58%\)\s*!important/);
+  assert.match(tab, /font-family:\s*"Times New Roman"[^;]*serif/);
+  assert.match(tab, /font-size:\s*13px\s*!important/);
+  assert.match(tab, /font-weight:\s*700\s*!important/);
+  assert.match(tab, /line-height:\s*1\s*!important/);
   const actions = declarations('#vitrina-bookmarks-page-actions');
-  assert.match(actions, /display:\s*grid\s*!important/);
-  assert.match(actions, /grid-auto-flow:\s*column\s*!important/);
-  assert.match(actions, /grid-template-rows:\s*repeat\(var\(--vitrina-bookmark-rows\),\s*var\(--vitrina-bookmark-row-height\)\)/);
-  assert.match(actions, /grid-auto-columns:\s*var\(--vitrina-bookmark-row-height\)/);
+  assert.match(actions, /display:\s*flex\s*!important/);
+  assert.match(actions, /flex-direction:\s*row\s*!important/);
   assert.match(actions, /flex:\s*0\s+0\s+auto\s*!important/);
   const action = declarations('#vitrina-bookmarks-page-actions > toolbarbutton');
-  assert.match(action, /border:\s*1px\s+solid\s+currentColor\s*!important/);
+  assert.match(action, /border:\s*none\s*!important/);
   assert.match(action, /font-size:\s*18px\s*!important/);
-  assert.match(action, /width:\s*var\(--vitrina-bookmark-row-height\)\s*!important/);
-  assert.match(action, /height:\s*var\(--vitrina-bookmark-row-height\)\s*!important/);
+  assert.match(action, /width:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
+  assert.match(action, /height:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
+  assert.match(declarations('#vitrina-bookmarks-add-page::before'), /background:\s*var\(--vitrina-bookmark-label-surface/);
+  assert.match(declarations('#vitrina-bookmarks-add-page > .toolbarbutton-text'), /top:\s*-1px\s*!important/);
+  assert.match(declarations('#vitrina-bookmarks-remove-page:hover:not([disabled="true"])'), /background:\s*var\(--toolbarbutton-hover-background/);
 });
 
 test("page wrapper overrides the theme hbox rule and reserves wrapped tabs before actions", () => {

@@ -232,71 +232,104 @@ class UI:
           return {container:pages.getBoundingClientRect().toJSON(),parent:items.parentNode.getBoundingClientRect().toJSON(),
             grid:items.getBoundingClientRect().toJSON(),tabs:tabs.getBoundingClientRect().toJSON(),actions:actions.getBoundingClientRect().toJSON(),
             display:getComputedStyle(tabs).display,flow:getComputedStyle(tabs).gridAutoFlow,
+            size:parseFloat(getComputedStyle(tabs).getPropertyValue('--vitrina-bookmark-page-size')),
+            gap:parseFloat(getComputedStyle(tabs).gap),
+            actionSize:parseFloat(getComputedStyle(actions).getPropertyValue('--vitrina-bookmark-control-width')),
             controls:controls.map(e=>{const r=e.getBoundingClientRect(),t=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-              return {id:e.id,rect:r.toJSON(),hit:t===e||e.contains(t)};})};
+              return {id:e.id,rect:r.toJSON(),hit:t===e||e.contains(t),border:getComputedStyle(e).borderTopWidth};})};
         """)
         ids = [f'vitrina-bookmarks-page-{i}' for i in range(page_count)]
         ids += ['vitrina-bookmarks-add-page', 'vitrina-bookmarks-remove-page']
         require([c['id'] for c in data['controls']] == ids, f"Page controls do not follow selectors: {data}")
         require(data['display'] == 'grid' and data['flow'] == 'column', f"Selector is not a column-flow grid: {data}")
         first = data['controls'][0]['rect']
+        size, gap, action_size = data['size'], data['gap'], data['actionSize']
+        require(size == 22 and gap >= 4 and action_size == 24,
+                f"Page and row-action sizing tokens are unexpected: {data}")
         for index, control in enumerate(data['controls']):
             r = control['rect']
-            require(abs(r['width'] - 28) < .5 and abs(r['height'] - 28) < .5 and control['hit'],
-                    f"Selector is not a hit-testable 28px square: {control}")
-            y = first['y'] + (index % row_count) * 28 if index < page_count else first['y'] + (index-page_count)*28
-            x = first['x'] + (index // row_count)*28 if index < page_count else data['actions']['left']
+            page = index < page_count
+            expected_size = size if page else action_size
+            require(abs(r['width'] - expected_size) < .5 and abs(r['height'] - expected_size) < .5 and control['hit'],
+                    f"Page control has wrong size or is not hit-testable: {control}")
+            y = first['y'] + (index % row_count) * (size + gap) if page else data['actions']['top']
+            x = first['x'] + (index // row_count) * (size + gap) if page else data['actions']['left'] + (index-page_count)*(action_size+gap)
             require(abs(r['y'] - y) < 1 and abs(r['x'] - x) < 1,
-                    f"Selector did not fill rows before wrapping columns: {data}")
-        require(data['tabs']['right'] <= data['actions']['left'] + 1 and
-                all(c['rect']['right'] <= data['actions']['left'] + 1 for c in data['controls'][:page_count]),
-                f"Wrapped page tabs overlap the action column: {data}")
+                    f"Selectors must wrap above a separate horizontal action row: {data}")
+            if not page:
+                require(control['border'] == '0px', f"Page action is still framed as a selector: {control}")
+        require(data['tabs']['bottom'] + gap <= data['actions']['top'] + 1,
+                f"Page actions must be below the selector block with a gap: {data}")
         require(abs(data['container']['left'] - data['parent']['left']) <= 8 and
                 data['container']['right'] <= data['grid']['left'] + 1 and
                 abs(first['top'] - data['grid']['top']) < 1,
                 f"Page selector is not at the far left of the grid: {data}")
         self.receipt['selectorGeometry'] = data
 
-    def cross_page_drag(self, guid, expected):
+    def cross_page_drag(self, guid, expected, wheel=False, column=5):
         """Use Gecko EventUtils' real drag session with native Places payload.
 
         EventUtils internally uses windowUtils, not dispatchEvent. Trust is still
-        asserted on observed dragstart/dragover/drop, never inferred from its name.
+        asserted on observed events. This is not physical OS gesture coverage.
         """
         start = self.js(r"""
           const p=window.__bookmarkPagesProbe,scope={};
           Services.scriptloader.loadSubScript('chrome://remote/content/external/EventUtils.js',scope);
           for(const method of ['startDragSession','synthesizeDragOver','createDragEventObject','sendDragEvent','synthesizeDropAfterDragOver'])
             if(typeof scope[method]!=='function')throw new Error('Native EventUtils seam unavailable: '+method);
-          const selector=document.getElementById('vitrina-bookmarks-page-1'),source=p.button(arguments[0]);
-          const r=selector.getBoundingClientRect(),coords={clientX:r.x+r.width/2,clientY:r.y+r.height/2};
+          const selector=arguments[1] ? p.items() : document.getElementById('vitrina-bookmarks-page-1');
+          const source=p.button(arguments[0]),r=selector.getBoundingClientRect();
+          const coords={clientX:arguments[1] ? r.x+176 : r.x+r.width/2,clientY:r.y+14};
           const eventStart=p.events.length,changeStart=p.changes.length;
           scope.startDragSession(window,'move');
-          window.__bookmarkPageDrag={scope,eventStart,changeStart};
+          window.__bookmarkPageDrag={scope,eventStart,changeStart,session:window.windowUtils.dragSession};
           const [result,dataTransfer]=scope.synthesizeDragOver(source,selector,null,'move',window,window,coords);
           Object.assign(window.__bookmarkPageDrag,{result,dataTransfer});
-          return {page:p.state().activePage,flavors:Array.from(dataTransfer.mozTypesAt(0)),eventStart,changeStart};
-        """, [guid])
+          return {page:p.state().activePage,flavors:Array.from(dataTransfer.mozTypesAt(0)),eventStart,changeStart,
+            point:{x:Math.round(coords.clientX),y:Math.round(coords.clientY)}};
+        """, [guid, wheel])
         try:
             require(start['page'] == 0, f"Drag hover changed page immediately: {start}")
             require(any(f.startswith('text/x-moz-place') for f in start['flavors']), f"No native Places drag payload: {start}")
-            self.wait("return window.__bookmarkPagesProbe.state().activePage===1", timeout=3)
-            hover = self.js("""
-              const p=window.__bookmarkPagesProbe,d=window.__bookmarkPageDrag;
-              const over=p.events.slice(d.eventStart).find(e=>e.type==='dragover' && e.id==='vitrina-bookmarks-page-1');
-              const change=p.changes.slice(d.changeStart).find(e=>JSON.parse(e.raw).activePage===1);
-              return {over,change,delay:over&&change ? change.time-over.time : null};
-            """)
-            require(hover['over'] and hover['over']['trusted'] and hover['delay'] is not None and
-                    380 <= hover['delay'] < 2000, f"Page hover did not honor the 400ms native-drag delay: {hover}")
-            expected['activePage'] = 1
-            self.state(expected, 'native drag hover selects page after 400ms without reordering Places')
+            wheels = []
+            if wheel:
+                for delta, page in ((120, 1), (-120, 0), (120, 1)):
+                    self.m.actions.perform([{'type':'wheel','id':'held-native-wheel','actions':[{
+                        'type':'scroll','origin':'viewport','x':start['point']['x'],'y':start['point']['y'],
+                        'deltaX':0,'deltaY':delta,'duration':0}]}])
+                    self.settle()
+                    status = self.js("""
+                      const p=window.__bookmarkPagesProbe,d=window.__bookmarkPageDrag;
+                      return {page:p.state().activePage,sameSession:window.windowUtils.dragSession===d.session,
+                        effect:d.dataTransfer.dropEffect,
+                        wheelEvents:p.events.slice(d.eventStart).filter(e=>e.type==='wheel').length,
+                        trusted:p.events.slice(d.eventStart).filter(e=>e.type==='wheel').every(e=>e.trusted)};
+                    """)
+                    require(status['page'] == page and status['sameSession'] and status['effect'] == 'move' and
+                            status['wheelEvents'] == len(wheels) + 1 and status['trusted'],
+                            f"Held native drag was lost or wheel chose the wrong page: {status}")
+                    expected['activePage'] = page
+                    self.state(expected, f'wheel {delta} selects page {page} while retaining the native Places drag session')
+                    wheels.append(status)
+                hover = None
+            else:
+                self.wait("return window.__bookmarkPagesProbe.state().activePage===1", timeout=3)
+                hover = self.js("""
+                  const p=window.__bookmarkPagesProbe,d=window.__bookmarkPageDrag;
+                  const over=p.events.slice(d.eventStart).find(e=>e.type==='dragover' && e.id==='vitrina-bookmarks-page-1');
+                  const change=p.changes.slice(d.changeStart).find(e=>JSON.parse(e.raw).activePage===1);
+                  return {over,change,delay:over&&change ? change.time-over.time : null};
+                """)
+                require(hover['over'] and hover['over']['trusted'] and hover['delay'] is not None and
+                        380 <= hover['delay'] < 2000, f"Page hover did not honor the 400ms native-drag delay: {hover}")
+                expected['activePage'] = 1
+                self.state(expected, 'native drag hover selects page after 400ms without reordering Places')
             drop = self.js("""
               const p=window.__bookmarkPagesProbe,d=window.__bookmarkPageDrag,items=p.items();
               const r=items.getBoundingClientRect(),s=getComputedStyle(items);
               const width=parseFloat(s.getPropertyValue('--vitrina-bookmark-cell-width'));
               const height=parseFloat(s.getPropertyValue('--vitrina-bookmark-row-height'));
-              const coords={clientX:r.x+5.5*width,clientY:r.y+.5*height};
+              const coords={clientX:r.x+(arguments[0]+.5)*width,clientY:r.y+.5*height};
               if(!(width>0&&height>0) || coords.clientX>=r.right || coords.clientY>=r.bottom)
                 throw new Error('Sparse native drop destination is outside the visible grid');
               const target=document.elementFromPoint(coords.clientX,coords.clientY);
@@ -306,16 +339,16 @@ class UI:
               const feedback={row:items.getAttribute('data-vitrina-drop-row'),column:items.getAttribute('data-vitrina-drop-column')};
               const effect=d.scope.synthesizeDropAfterDragOver(result,d.dataTransfer,items,window,coords);
               return {effect,feedback,events:p.events.slice(d.eventStart)};
-            """)
-            require(drop['feedback'] == {'row': '0', 'column': '5'} and drop['effect'] == 'move', f"Wrong grid drop: {drop}")
-            for kind in ('dragstart', 'dragover', 'drop'):
+            """, [column])
+            require(drop['feedback'] == {'row': '0', 'column': str(column)} and drop['effect'] == 'move', f"Wrong grid drop: {drop}")
+            for kind in (('dragstart', 'dragover', 'wheel', 'drop') if wheel else ('dragstart', 'dragover', 'drop')):
                 require(any(e['type'] == kind and e['trusted'] for e in drop['events']),
                         f"Missing observed trusted {kind}: {drop}")
             expected['pages'][guid] = 1
             expected['rows'][guid] = 0
-            expected['columns'][guid] = 5
+            expected['columns'][guid] = column
             self.state(expected, 'same-row cross-page local drop maps to active page and preserves every global GUID map and Places index')
-            self.receipt['nativeDrag'] = {'start': start, 'hover': hover, 'drop': drop}
+            self.receipt['nativeWheelDrag' if wheel else 'nativeDrag'] = {'start': start, 'hover': hover, 'wheels': wheels, 'drop': drop}
         finally:
             self.js("""
               const d=window.__bookmarkPageDrag;
@@ -461,6 +494,9 @@ def exercise(ui, current, previous):
 
     # Same global row, different page: this must NOT use a native reorder.
     ui.cross_page_drag(guids[1], expected)
+    ui.click('vitrina-bookmarks-page-0')
+    expected['activePage'] = 0
+    ui.cross_page_drag(guids[0], expected, wheel=True, column=7)
     ui.capture('bookmarks-page-2-occupied')
     ui.click('vitrina-bookmarks-page-0')
     expected['activePage'] = 0
@@ -511,6 +547,26 @@ def exercise(ui, current, previous):
     final = ui.state(expected, 'other page renders compacted cells with columns and Places indices unchanged')
     ui.row_add_geometry('three shared rows after compaction')
     ui.receipt['finalBeforeRestart'] = final
+    # A capped view cannot retain distinct old pages XIII..LXIV. Preserve the
+    # exact source preference separately before the first actual user command.
+    recovery = ui.js("""
+      const p=window.__bookmarkPagesProbe,s=p.state(),[a,b]=arguments[0];
+      s.pageCount=64;s.activePage=63;s.pages[a]=12;s.pages[b]=63;
+      s.rows[a]=s.rows[b]=0;s.columns[a]=s.columns[b]=4;
+      const raw=JSON.stringify(s,null,2)+'\\n';
+      Services.prefs.setStringPref('extensions.vitrina.bookmarks.rows',raw);
+      return raw;
+    """, [guids])
+    ui.wait("return document.querySelectorAll('#vitrina-bookmarks-page-tabs > toolbarbutton').length===12")
+    require(ui.js("return !Services.prefs.prefHasUserValue('extensions.vitrina.bookmarks.rows.beforePageLimit12')"),
+            'Setup or rendering eagerly wrote the overflow recovery snapshot')
+    ui.click('vitrina-bookmarks-page-0')
+    require(ui.js("return Services.prefs.getStringPref('extensions.vitrina.bookmarks.rows.beforePageLimit12')") == recovery,
+            'First cap migration did not retain the exact overflow preference')
+    ui.invariant(ui.snapshot())
+    ui.receipt['overflowRecovery'] = recovery
+    ui.js("Services.prefs.setStringPref('extensions.vitrina.bookmarks.rows',arguments[0])", [final['raw']])
+    ui.state(expected, 'overflow recovery survives a later layout write without replacing the original snapshot', final['raw'])
     return expected, final['raw'], ui.order
 
 
@@ -588,6 +644,9 @@ def main():
             ui.js("const p=window.__bookmarkPagesProbe;p.refs=new Map(p.nodes().map(e=>[e._placesNode.bookmarkGuid,e]));")
             ui.order = order
             receipt['restart'] = ui.state(expected, 'restart preserves exact v2 preference bytes, active page, sparse cells and full Places order', exact_raw)
+            require(ui.js("return Services.prefs.getStringPref('extensions.vitrina.bookmarks.rows.beforePageLimit12')") == receipt['overflowRecovery'],
+                    'Restart lost or replaced the exact overflow recovery snapshot')
+            receipt['checks'].append('restart preserves the exact pre-cap overflow recovery preference')
             ui.row_add_geometry('persisted rows after restart')
             receipt['restartRuntime'] = runtime
         remaining(deadline)
