@@ -25,7 +25,14 @@ vitrina status
 
 The package depends on `versions/firefox-developer`. Plain installation and
 updates do not close Firefox or modify its profile or security preferences.
-They install the payload, CLI and Start Menu shortcut only.
+They install the payload, CLI and Start Menu shortcut only. A fresh install
+is not ready to launch until the explicit repair below has completed.
+
+The Start Menu contains `Vitrina`, plus `Firefox Dev` and
+`Firefox Dev Profile Manager` from the browser dependency. Vitrina does not
+hide or remove the dependency's shortcuts. Use `Vitrina` to launch the exact
+managed Scoop profile; the Firefox shortcuts can select a different default
+profile. No desktop shortcut is created by Vitrina.
 
 Close Firefox Developer Edition, then explicitly deploy:
 
@@ -70,6 +77,13 @@ remove bookmarks or extension settings, or re-enable Firefox self-updates.
 The experiment preferences remain unchanged; review them explicitly when
 stopping use of experiment extensions. Vitrina purge also preserves the
 Firefox-owned profile.
+
+To remove both packages, close Firefox and uninstall Vitrina first, then
+`firefox-developer`. Ordinary Scoop uninstall retains the persisted Firefox
+profile, so reinstalling is not a clean reset: bookmarks and settings return.
+Run `vitrina repair` again after reinstalling. Purging `firefox-developer`
+with `--purge` deletes that persisted profile and its bookmarks; do not use it
+unless you intend to discard that data.
 
 ## Manual XPI installation
 

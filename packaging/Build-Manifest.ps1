@@ -38,7 +38,8 @@ $manifest = [ordered]@{
     )
     notes = @(
         'Add the dependency bucket first if needed: scoop bucket add versions',
-        'Firefox Developer Edition and Vitrina self-updates are disabled. Update with Scoop.',
+        'Run vitrina repair explicitly before first launch. It disables Firefox and Vitrina self-updates; update with Scoop.',
+        'The Vitrina Start Menu shortcut is added alongside the Firefox dependency shortcuts.',
         'Close Firefox before deployment or uninstall. Run vitrina status to inspect pending repair.',
         'The existing Scoop Firefox profile is preserved on uninstall. No autostart is installed.'
     )
