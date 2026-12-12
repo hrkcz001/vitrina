@@ -1358,6 +1358,7 @@ browser {
     --vitrina-bookmark-label-surface: color-mix(in srgb, var(--site-accent, #1c1c22) 18%, #0d0d12);
     --vitrina-bookmark-label-width: 160px;
     --vitrina-bookmark-label-gap: 6px;
+    --vitrina-bookmark-icon-size: 18px;
     max-height: none !important;
     height: auto !important;
 }
@@ -1401,8 +1402,8 @@ browser {
 
 /* Bookmark icons a couple px bigger (18px instead of 16px) */
 #PlacesToolbarItems > .bookmark-item .toolbarbutton-icon {
-    width: 18px !important;
-    height: 18px !important;
+    width: var(--vitrina-bookmark-icon-size) !important;
+    height: var(--vitrina-bookmark-icon-size) !important;
 }
 
 #PlacesToolbarItems > .bookmark-item:hover {

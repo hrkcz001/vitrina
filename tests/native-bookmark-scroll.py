@@ -241,6 +241,7 @@ def main():
                 ui.wait("return getComputedStyle(document.documentElement).getPropertyValue('--vitrina-theme').trim()===arguments[0]", [theme])
                 ui.settle()
                 ui.capture(theme+'-scrollbar')
+                ui.reveal_plus('vitrina-bookmarks-add-row')
                 controls = ui.js("""
                   return ['vitrina-bookmarks-add-row','vitrina-bookmarks-remove-row-2',
                     'vitrina-bookmarks-page-0','vitrina-bookmarks-page-1','vitrina-bookmarks-page-2',
@@ -258,8 +259,8 @@ def main():
                         {'type':'pointerMove','duration':0,'origin':'viewport','x':round(r['x']+r['width']/2),'y':round(r['y']+r['height']/2)}]}])
                     ui.capture(theme+'-row-'+name+'-hover')
                 require(controls[0]['fontSize'] == controls[1]['fontSize'] == '18px', f'{theme} row glyphs must be intermediate 18px; see receipt')
-                require(abs(controls[0]['rect']['top'] - controls[1]['rect']['top'] - 2) < .5,
-                        f'{theme} plus must meet the lower edge while minus stays centered in its row; see receipt')
+                require(abs(controls[0]['rect']['top'] - controls[1]['rect']['top']) < .5,
+                        f'{theme} edge plus and final row minus must share the centered 24px slot; see receipt')
                 require(all(c['border'] == '1px' for c in controls[2:]), f'{theme} page frames must be 1px')
                 require(controls[2]['rect']['left'] == controls[3]['rect']['left'] == controls[4]['rect']['left'] and
                         controls[2]['rect']['top'] < controls[3]['rect']['top'] < controls[4]['rect']['top'], f'{theme} page tabs are not vertical')

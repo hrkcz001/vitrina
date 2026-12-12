@@ -81,6 +81,7 @@ var VitrinaBookmarks = (() => {
     const doc = win.document;
     const items = doc.getElementById("PlacesToolbarItems");
     if (!items) return () => {};
+    const toolbar = doc.getElementById("PersonalToolbar");
     let state = readState(), disposed = false, timer = null, pendingBuild = null;
     let pagePointerCommand = false, pagePointerTimer = null;
     const savedStyles = new Map();
@@ -115,7 +116,7 @@ var VitrinaBookmarks = (() => {
     const pageActions = doc.createXULElement("vbox");
     pageActions.id = "vitrina-bookmarks-page-actions";
     pageActions.setAttribute("role", "group");
-    pages.appendChild(pageActions);
+    toolbar.appendChild(pageActions);
     const pageButtons = [];
     function pageControl(id, label, tooltip, command, parent = pageActions) {
       const button = doc.createXULElement("toolbarbutton");
@@ -128,18 +129,44 @@ var VitrinaBookmarks = (() => {
       return { button, command };
     }
     const pagePlus = pageControl("vitrina-bookmarks-add-page", "+", "Add empty bookmark page", addPage);
-    const pageMinus = pageControl("vitrina-bookmarks-remove-page", "−", "Remove empty bookmark page", removePage);
-    function removePage() {
+    const pageMenu = doc.createXULElement("menupopup");
+    pageMenu.id = "vitrina-bookmarks-page-menu";
+    (doc.getElementById("mainPopupSet") || doc.documentElement).appendChild(pageMenu);
+    let contextPage = null;
+    const pageMinus = { button: doc.createXULElement("menuitem"), command: () => {
+      const page = contextPage;
+      contextPage = null;
+      pageMenu.hidePopup?.();
+      removePage(page);
+    } };
+    pageMinus.button.id = "vitrina-bookmarks-remove-page";
+    pageMinus.button.setAttribute("label", "Remove empty bookmark page");
+    pageMinus.button.addEventListener("command", pageMinus.command);
+    pageMenu.appendChild(pageMinus.button);
+    function showPageMenu(event) {
+      if (event.target !== pageMenu) return;
+      const page = pageTarget({ target: pageMenu.triggerNode });
+      if (page < 0) { event.preventDefault(); return; }
+      contextPage = page;
+      state = readState();
+      const occupied = occupiedPages();
+      pageMinus.button.hidden = false;
+      pageMinus.button.disabled = !occupied || state.pageCount <= 1 || occupied.has(page);
+    }
+    function hidePageMenu() { contextPage = null; renderPages(); }
+    pageMenu.addEventListener("popupshowing", showPageMenu);
+    pageMenu.addEventListener("popuphidden", hidePageMenu);
+    function removePage(page) {
       if (disposed || pendingNativeTransfers) return;
       state = readState();
       const occupied = occupiedPages();
-      if (!occupied || state.pageCount <= 1 || occupied.has(state.activePage)) return;
-      for (const [guid, page] of Object.entries(state.pages)) {
-        if (page === state.activePage) { delete state.pages[guid]; delete state.rows[guid]; delete state.columns[guid]; }
-        else if (page > state.activePage) state.pages[guid]--;
+      if (!occupied || state.pageCount <= 1 || !Number.isInteger(page) || page < 0 || page >= state.pageCount || occupied.has(page)) return;
+      for (const [guid, assigned] of Object.entries(state.pages)) {
+        if (assigned === page) { delete state.pages[guid]; delete state.rows[guid]; delete state.columns[guid]; }
+        else if (assigned > page) state.pages[guid]--;
       }
       state.pageCount--;
-      state.activePage = Math.min(state.activePage, state.pageCount - 1);
+      state.activePage = Math.min(state.activePage - (state.activePage > page ? 1 : 0), state.pageCount - 1);
       savePageSelection();
     }
     function addPage() {
@@ -182,6 +209,7 @@ var VitrinaBookmarks = (() => {
           pagePointerTimer = null;
           selectPage(page, restoreFocus);
         }, pageTabs);
+        entry.button.setAttribute("context", pageMenu.id);
         pageTabs.appendChild(entry.button);
         pageButtons.push(entry);
       }
@@ -196,14 +224,14 @@ var VitrinaBookmarks = (() => {
       });
       pagePlus.button.disabled = state.pageCount >= MAX_PAGES;
       const occupied = occupiedPages();
-      pageMinus.button.hidden = !occupied || state.pageCount <= 1 || occupied.has(state.activePage);
+      if (contextPage === null) pageMinus.button.hidden = !occupied || state.pageCount <= 1 || occupied.has(state.activePage);
     }
     const plus = doc.createXULElement("toolbarbutton");
     plus.id = "vitrina-bookmarks-add-row";
     plus.setAttribute("label", "+");
     plus.setAttribute("tooltiptext", "Add bookmark row");
     plus.setAttribute("aria-label", "Add bookmark row");
-    items.parentNode.appendChild(plus);
+    toolbar.appendChild(plus);
     const controls = doc.createXULElement("vbox");
     controls.id = "vitrina-bookmarks-row-controls";
     items.parentNode.appendChild(controls);
@@ -297,8 +325,24 @@ var VitrinaBookmarks = (() => {
       writeState(state);
       render();
     }
-    const toolbar = doc.getElementById("PersonalToolbar");
     const places = doc.getElementById("PlacesToolbar");
+    function clearPlusProximity() {
+      pagePlus.button.removeAttribute("data-near");
+      plus.removeAttribute("data-near");
+    }
+    function plusProximity(event) {
+      const rect = toolbar.getBoundingClientRect();
+      const distance = parseFloat(win.getComputedStyle(toolbar).getPropertyValue("--vitrina-bookmark-reveal-distance"));
+      if (!(distance > 0)) { clearPlusProximity(); return; }
+      const within = event.clientY >= rect.top && event.clientY <= rect.bottom;
+      for (const [button, near] of [[pagePlus.button, within && event.clientX >= rect.left && event.clientX <= rect.left + distance],
+        [plus, within && event.clientX <= rect.right && event.clientX >= rect.right - distance]]) {
+        if (near) button.setAttribute("data-near", "true");
+        else button.removeAttribute("data-near");
+      }
+    }
+    toolbar.addEventListener("mousemove", plusProximity);
+    toolbar.addEventListener("mouseleave", clearPlusProximity);
     // Native anonymous scrollbar parts reject USER_SHEET rules. Keep the real
     // Places scroll host and expose a separately styled, accessible range.
     const scroll = doc.createElementNS("http://www.w3.org/1999/xhtml", "input");
@@ -725,7 +769,7 @@ var VitrinaBookmarks = (() => {
     doc.addEventListener("keydown", folderKeyDown, true);
     const folderCancelEvents = ["pointercancel", "lostpointercapture", "dragend"];
     for (const type of folderCancelEvents) doc.addEventListener(type, cancelFolderPress, true);
-    function onWindowBlur() { clearPageHover(); cancelFolderPress(); }
+    function onWindowBlur() { clearPageHover(); cancelFolderPress(); clearPlusProximity(); }
     win.addEventListener("blur", onWindowBlur);
     doc.addEventListener("click", folderClick, true);
     toolbar.addEventListener("dragover", dragover, true);
@@ -737,7 +781,13 @@ var VitrinaBookmarks = (() => {
     doc.addEventListener("dragend", dragend, true);
     doc.addEventListener("drop", clearPageHover, true);
     plus.addEventListener("command", addRow);
-    const prefObserver = { observe() { state = readState(); schedule(); } };
+    const prefObserver = { observe() {
+      if (contextPage !== null) {
+        contextPage = null;
+        pageMenu.hidePopup?.();
+      }
+      state = readState(); schedule();
+    } };
     Services.prefs.addObserver(PREF, prefObserver);
     // Mutation observers run at the microtask checkpoint before painting. Do
     // not defer this repair to a timer: native rebuild/overflow callbacks can
@@ -748,6 +798,8 @@ var VitrinaBookmarks = (() => {
     function cleanup() {
       if (disposed) return;
       disposed = true;
+      toolbar.removeEventListener("mousemove", plusProximity);
+      toolbar.removeEventListener("mouseleave", clearPlusProximity);
       mutations.disconnect();
       scrollResize?.disconnect();
       items.removeEventListener("scroll", syncScroll);
@@ -780,7 +832,12 @@ var VitrinaBookmarks = (() => {
       win.removeEventListener("unload", cleanup);
       plus.removeEventListener("command", addRow);
       plus.remove();
+      pageMenu.removeEventListener("popupshowing", showPageMenu);
+      pageMenu.removeEventListener("popuphidden", hidePageMenu);
+      pageMenu.hidePopup?.();
+      pageMenu.remove();
       for (const { button, command } of [...pageButtons, pagePlus, pageMinus]) button.removeEventListener("command", command);
+      pageActions.remove();
       pages.remove();
       for (const item of items.children) item.removeAttribute("data-vitrina-bookmark-inactive");
       for (const { button, command } of minuses) button.removeEventListener("command", command);

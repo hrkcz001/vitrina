@@ -32,9 +32,12 @@ return {rows:Number(document.getElementById('PlacesToolbarItems').style.getPrope
   items:rect(document.getElementById('PlacesToolbarItems')),
   tabs:rect(document.getElementById('vitrina-bookmarks-page-tabs')),
   actions:rect(document.getElementById('vitrina-bookmarks-page-actions')),
+  nativeIcon:(()=>{const e=[...document.querySelectorAll('#PlacesToolbarItems > .bookmark-item')].find(e=>getComputedStyle(e).display!=='none')?.querySelector('.toolbarbutton-icon');return e ? rect(e) : null;})(),
+  selectors:[...document.querySelectorAll('#vitrina-bookmarks-page-tabs > toolbarbutton')].map(e=>({id:e.id,rect:rect(e)})),
   controls:ids.map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();
     const p=getComputedStyle(e,'::before'),label=e.querySelector('.toolbarbutton-text');
-    const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+    const x=id==='vitrina-bookmarks-add-page' ? Math.max(r.left,0)+2 : Math.min(r.right,innerWidth)-2;
+    const hit=document.elementFromPoint(x,r.y+r.height/2);
     return {id,rect:rect(e),label:rect(label),hit:hit===e||e.contains(hit),hitId:hit?.id,
       clipPath:p.clipPath,paintTransform:p.transform,background:p.backgroundColor,
       glyphFont:{family:getComputedStyle(label).fontFamily,weight:getComputedStyle(label).fontWeight,
@@ -48,6 +51,13 @@ def check_geometry(data):
     a, b = data['controls']
     pages.require(abs(data['toolbar']['height'] - data['rows'] * data['rowHeight']) < .5,
                   f"Toolbar gained height beyond its fixed bookmark rows: {data['toolbar']['height']}")
+    icon = data['nativeIcon']
+    if icon is not None:
+        for index, selector in enumerate(data['selectors']):
+            r = selector['rect']
+            expected_top = icon['top'] + index % data['rows'] * data['rowHeight']
+            pages.require(abs(r['top'] - expected_top) < .5 and abs(r['height'] - icon['height']) < .5,
+                          f"Page selector does not match the ordinary bookmark icon inset: {selector}; icon={icon}")
     pages.require(abs(a['rect']['top'] - b['rect']['top']) < .5,
                   f"Bookmark plus controls have different heights: page={a['rect']['top']} row={b['rect']['top']}")
     for edge in ('top', 'bottom'):
@@ -57,14 +67,63 @@ def check_geometry(data):
                   f"Plus glyph typography differs despite equal slots: {a['glyphFont']} vs {b['glyphFont']}")
     for control in data['controls']:
         r = control['rect']
-        pages.require(control['hit'] and abs(r['width'] - 24) < .5 and abs(r['height'] - 24) < .5,
-                      f"Plus slot must remain a usable 24px square: {control}")
-        pages.require(control['clipPath'] != 'none' and control['pointerEvents'] == 'none',
-                      f"Plus tab must have a shaped, pointer-transparent paint layer: {control}")
-        pages.require(r['bottom'] <= data['toolbar']['bottom'] + .5,
-                      'An upward fallback must remain inside the bookmark toolbar')
+        pages.require(abs(r['width'] - 24) < .5 and abs(r['height'] - 24) < .5,
+                      f"Plus slot must remain a 24px square: {control}")
+        pages.require(control['pointerEvents'] == 'none', 'Plus paint must never intercept input')
+        pages.require(abs(r['bottom'] - (data['toolbar']['bottom'] - 2)) < .5,
+                      'Edge plus must stay 2px above the lower bookmark edge')
         pages.require(abs(control['label']['x'] + control['label']['width']/2 - (r['x'] + r['width']/2)) < .5,
                       'Plus glyph is not horizontally centered')
+
+
+def move_pointer(ui, x, y):
+    ui.m.actions.perform([{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'},
+                           'actions': [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport',
+                                        'x': round(x), 'y': round(y)}]}])
+    time.sleep(.2)
+    ui.settle()
+
+
+def check_edges(ui, data, label):
+    toolbar = data['toolbar']
+    move_pointer(ui, toolbar['width']/2, toolbar['bottom'] + 30)
+    peek = ui.js(MEASURE)
+    for control in peek['controls']:
+        r = control['rect']
+        visible = max(0, min(r['right'], toolbar['right']) - max(r['left'], toolbar['left']))
+        pages.require(abs(visible - 3) < .5, f"Plus should peek only 3px: {control}")
+    ui.capture(label + '-peek')
+    first = peek['selectors'][0]['rect']
+    move_pointer(ui, first['x'] + first['width']/2, first['y'] + first['height']/2)
+    pages.require(ui.js("""
+      const e=document.getElementById('vitrina-bookmarks-page-0'),r=e.getBoundingClientRect();
+      const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      return e===hit||e.contains(hit);
+    """), 'Approaching the first page selector reveals a plus on top of its hit target')
+    move_pointer(ui, toolbar['width']/2, toolbar['bottom'] + 30)
+    for index, side in enumerate(('left', 'right')):
+        x = toolbar['left'] + 4 if side == 'left' else toolbar['right'] - 4
+        move_pointer(ui, x, toolbar['bottom'] - 14)
+        revealed = ui.js(MEASURE)
+        control = revealed['controls'][index]
+        pages.require(control['hit'], f"Revealed {side} plus is not hit-testable: {control}")
+        r = control['rect']
+        pages.require(abs(r[side] - toolbar[side]) < .5, f"Revealed {side} plus must reach the window edge: {r}")
+        ui.capture(label + '-' + side + '-reveal')
+        if side == 'left':
+            # Do not park between reveal and selector approach: that would hide
+            # the overlay and miss a hover-latched hit interception regression.
+            move_pointer(ui, first['x'] + first['width']/2, first['y'] + first['height']/2)
+            pages.require(ui.js("""
+              const e=document.getElementById('vitrina-bookmarks-page-0'),r=e.getBoundingClientRect();
+              const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+              return e===hit||e.contains(hit);
+            """), 'Revealed page plus steals the first selector on the continuous edge-to-selector trajectory')
+        for key in ('x', 'y', 'width', 'height'):
+            pages.require(abs(revealed['items'][key] - data['items'][key]) < .5,
+                          f"Plus reveal moved the bookmark grid: {key}")
+    move_pointer(ui, toolbar['width']/2, toolbar['bottom'] + 30)
+    ui.receipt['checks'].append(label + ': 3px edge peeks, proximity reveals and unchanged grid')
 
 
 def parse_args(argv=None):
@@ -130,8 +189,12 @@ def main():
                     receipt['cases'].append(data)
                     ui.capture(f'{theme}-{rows}-rows-{count}-pages')
                     if not args.probe_only:
+                        pages.require(data['nativeIcon'] is not None, 'Occupied-page fixture must expose a real native bookmark icon')
                         check_geometry(data)
-                        receipt['checks'].append(f'{theme}: aligned shaped plus slots at {rows} rows and {count} pages')
+                        check_edges(ui, data, f'{theme}-{rows}-rows-{count}-pages')
+                        pages.require(ui.js("return document.getElementById('vitrina-bookmarks-remove-page').localName==='menuitem' && !document.getElementById('PersonalToolbar').contains(document.getElementById('vitrina-bookmarks-page-menu'))"),
+                                      'Page removal must not occupy any bookmark-toolbar space')
+                        receipt['checks'].append(f'{theme}: selectors match native icon inset at {rows} rows and {count} pages')
                         ui.click('vitrina-bookmarks-page-1')
                         ui.wait('return window.__bookmarkPagesProbe.state().activePage===1')
                         empty = ui.js(MEASURE)
@@ -170,6 +233,30 @@ def main():
                     # End this experiment before switching themes or testing production.
                     break
                 ui.m.set_context('content')
+            if not args.probe_only:
+                ui.m.set_context('chrome')
+                ui.m.execute_async_script("""
+                  const done=arguments[arguments.length-1];
+                  const {PlacesUtils}=ChromeUtils.importESModule('resource://gre/modules/PlacesUtils.sys.mjs');
+                  PlacesUtils.bookmarks.eraseEverything().then(()=>done(true),e=>done({error:String(e)}));
+                """)
+                ui.wait('return window.__bookmarkPagesProbe.nodes().length===0')
+                for theme in ('ink', 'gloss'):
+                    ui.m.set_context('content')
+                    ui.m.find_element('id', 'theme-' + theme).click()
+                    ui.m.set_context('chrome')
+                    ui.wait("return getComputedStyle(document.documentElement).getPropertyValue('--vitrina-theme').trim()===arguments[0]", [theme])
+                    ui.js("Services.prefs.setStringPref('extensions.vitrina.bookmarks.rows', JSON.stringify({version:2,rowCount:1,pageCount:2,activePage:0,rows:{},columns:{},pages:{}}));")
+                    ui.wait("return document.getElementById('PlacesToolbarItems').style.getPropertyValue('--vitrina-bookmark-rows')==='1'")
+                    ui.settle()
+                    data = {'theme': theme, 'emptyToolbar': True, **ui.js(MEASURE)}
+                    receipt['cases'].append(data)
+                    check_geometry(data)
+                    check_edges(ui, data, theme + '-completely-empty-toolbar')
+                    ui.click('vitrina-bookmarks-add-page')
+                    ui.wait('return window.__bookmarkPagesProbe.state().pageCount===3')
+                    ui.click('vitrina-bookmarks-add-row')
+                    ui.wait('return window.__bookmarkPagesProbe.state().rowCount===2')
         guard.verify_unchanged()
         receipt['globalStateUnchanged'] = True
         receipt['passed'] = not args.probe_only

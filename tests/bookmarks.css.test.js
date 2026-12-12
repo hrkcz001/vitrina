@@ -5,25 +5,69 @@ const path = require("node:path");
 const { test } = require("node:test");
 const file = path.join(__dirname, "../extension/themes/bookmarks.css");
 const css = fs.existsSync(file) ? fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "") : "";
-function declarations(selector) {
-  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+function declarations(selector, source = css) {
+  const rules = [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   return rules.filter(([, selectors]) => selectors.split(",").map(s => s.trim()).includes(selector)).map(([, , body]) => body).join("\n");
+}
+function declarationValue(body, property) {
+  const matches = [...body.matchAll(new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`, "g"))];
+  return matches.at(-1)?.[1].replace(/\s*!important\s*$/, "").trim();
 }
 // Contract tests only: real XUL layout, clipping, specificity and hit testing
 // must also be exercised by the parent in its disposable Firefox profile.
-test("compact page selectors have spaced tracks and hidden pages never paint", () => {
+test("plus controls peek from opposite window edges without reserving layout slots", () => {
+  const surface=declarations('#PersonalToolbar:has(#PlacesToolbarItems[data-vitrina-bookmark-rows="true"])');
+  assert.match(surface,/--vitrina-bookmark-plus-peek:\s*3px/);
+  for(const id of ['#vitrina-bookmarks-add-page','#vitrina-bookmarks-add-row']) {
+    const button=declarations(id);
+    assert.match(button,/position:\s*absolute\s*!important/);
+    assert.match(button,/bottom:\s*2px\s*!important/);
+    assert.match(button,/transition:\s*transform 0\.15s/);
+    assert.doesNotMatch(button, /(?:^|;)\s*(?:order|align-self|margin-block-start|grid-row):/,
+      "edge overlays cannot reserve a normal-flow slot or another row");
+    assert.match(declarations(id+'[data-near="true"]'),/transform:\s*translateX\(0\)\s*!important/);
+    assert.ok(Number(declarationValue(declarations('#vitrina-bookmarks-page-tabs'),'z-index')) >
+      Number(declarationValue(button,'z-index')), 'selectors must retain hit priority after plus reveal');
+    assert.match(declarations(id+':focus-visible'),/transform:\s*translateX\(0\)\s*!important/);
+  }
+  assert.match(declarations('#vitrina-bookmarks-page-actions > #vitrina-bookmarks-add-page'), /position:\s*absolute\s*!important/,
+    "the edge rule must beat the two-ID action toolbarbutton rule");
+  assert.match(declarations('#vitrina-bookmarks-add-page'),/left:\s*0\s*!important/);
+  assert.match(declarations('#vitrina-bookmarks-add-row'),/right:\s*0\s*!important/);
+  assert.match(declarations('#vitrina-bookmarks-add-page'),/translateX\(calc\(var\(--vitrina-bookmark-plus-peek\)\s*-\s*100%\)\)/);
+  assert.match(declarations('#vitrina-bookmarks-add-row'),/translateX\(calc\(100%\s*-\s*var\(--vitrina-bookmark-plus-peek\)\)\)/);
+  assert.match(declarations('#vitrina-bookmarks-page-actions'),/display:\s*contents\s*!important/);
+});
+
+test("selector surfaces mask the revealed plus glyph in every interaction state", () => {
+  const selector = '#vitrina-bookmarks-page-tabs > toolbarbutton';
+  assert.match(declarations(selector), /background:\s*var\(--vitrina-bookmark-label-surface,\s*#131318\)/);
+  for (const state of [':hover:not([disabled="true"])', '[data-active="true"]']) {
+    const body = declarations(selector + state);
+    assert.match(body, /background-color:\s*var\(--vitrina-bookmark-label-surface,\s*#131318\)/);
+    assert.match(body, /background-image:\s*linear-gradient/);
+  }
+});
+
+test("compact page selectors stay centered in full row tracks and hidden pages never paint", () => {
+  const surface = declarations('#PersonalToolbar:has(#PlacesToolbarItems[data-vitrina-bookmark-rows="true"])');
+  assert.match(surface, /--vitrina-bookmark-row-height:\s*28px\s*;/);
+  assert.match(surface, /--vitrina-bookmark-page-gap:\s*4px\s*;/);
   const pages=declarations('#vitrina-bookmarks-pages');
   assert.match(pages,/display:\s*flex\s*!important/);
   assert.match(pages,/order:\s*-1\s*!important/);
   const tabs=declarations('#vitrina-bookmarks-page-tabs');
   assert.match(tabs,/display:\s*grid\s*!important/);
-  assert.match(tabs,/grid-template-rows:\s*repeat\(var\(--vitrina-bookmark-rows\),\s*var\(--vitrina-bookmark-page-size\)\)/);
+  assert.match(tabs,/grid-template-rows:\s*repeat\(var\(--vitrina-bookmark-rows\),\s*var\(--vitrina-bookmark-row-height\)\)/);
+  assert.match(tabs,/align-items:\s*center\s*!important/);
   assert.match(tabs,/grid-auto-flow:\s*column\s*!important/);
   assert.match(tabs,/grid-auto-columns:\s*var\(--vitrina-bookmark-page-size\)/);
   const button=declarations('#vitrina-bookmarks-page-tabs > toolbarbutton');
   assert.match(button,/width:\s*var\(--vitrina-bookmark-page-size\)/);
   assert.match(button,/height:\s*var\(--vitrina-bookmark-page-size\)/);
-  assert.match(tabs,/gap:\s*var\(--vitrina-bookmark-page-gap\)\s*!important/);
+  assert.match(tabs,/(?:^|;)\s*column-gap:\s*var\(--vitrina-bookmark-page-gap\)\s*!important/);
+  assert.match(tabs,/(?:^|;)\s*row-gap:\s*0\s*!important/);
+  assert.doesNotMatch(tabs,/(?:^|;)\s*gap:/, "vertical selector gaps must not accumulate across rows");
   assert.match(declarations('#vitrina-bookmarks-page-tabs > toolbarbutton[hidden]'),/display:\s*none\s*!important/);
   assert.match(declarations('#vitrina-bookmarks-page-actions > toolbarbutton[hidden]'),/display:\s*none\s*!important/);
   assert.match(declarations('#PlacesToolbarItems[data-vitrina-bookmark-rows="true"] > [data-vitrina-bookmark-inactive="true"]'),/display:\s*none\s*!important/);
@@ -32,10 +76,43 @@ test("compact page selectors have spaced tracks and hidden pages never paint", (
   assert.doesNotMatch(disabled,/pointer-events:\s*none/,"disabled row minus still has a hover tooltip");
 });
 
-test("page actions share row tracks beside compact muted Roman tabs", () => {
+test("page selectors derive their shared size from the themed bookmark icon token", () => {
+  const surface = declarations('#PersonalToolbar:has(#PlacesToolbarItems[data-vitrina-bookmark-rows="true"])');
+  assert.equal(
+    declarationValue(surface, '--vitrina-bookmark-page-size'),
+    'var(--vitrina-bookmark-icon-size, 18px)',
+    'all page selectors must share the themed icon-size token with an 18px fallback',
+  );
+  const tabs = declarations('#vitrina-bookmarks-page-tabs');
+  const button = declarations('#vitrina-bookmarks-page-tabs > toolbarbutton');
+  assert.match(tabs, /grid-auto-columns:\s*var\(--vitrina-bookmark-page-size\)/);
+  assert.match(button, /width:\s*var\(--vitrina-bookmark-page-size\)/);
+  assert.match(button, /height:\s*var\(--vitrina-bookmark-page-size\)/);
+});
+
+for (const [theme, size] of [["ink", "18px"], ["gloss", "16px"]]) {
+  test(`${theme} page selector size matches ordinary bookmark icon width and height`, () => {
+    const source = fs.readFileSync(path.join(__dirname, `../extension/themes/${theme}.css`), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const scope = declarations(':root', source) + declarations('#PersonalToolbar', source);
+    const token = declarationValue(scope, '--vitrina-bookmark-icon-size');
+    assert.equal(token, size, `${theme} must expose --vitrina-bookmark-icon-size: ${size} to the bookmark toolbar`);
+    const icon = declarations('#PlacesToolbarItems > .bookmark-item .toolbarbutton-icon', source)
+      + declarations('#PlacesToolbarItems > .bookmark-item > .toolbarbutton-icon', source);
+    for (const dimension of ["width", "height"]) {
+      // Gloss keeps the native 16px icon dimensions unless the theme overrides them.
+      // This static contract does not replace a live computed-style measurement.
+      const value = declarationValue(icon, dimension) ?? "16px";
+      const resolved = value === "var(--vitrina-bookmark-icon-size)" ? token : value;
+      assert.equal(resolved, size, `${theme} ordinary bookmark icon ${dimension} must match its page-selector token`);
+    }
+  });
+}
+
+test("muted Roman tabs keep native labels and edge actions have no page-minus rail", () => {
   const pages = declarations('#vitrina-bookmarks-pages');
   assert.match(pages, /flex-direction:\s*row\s*!important/);
-  assert.match(pages, /gap:\s*var\(--vitrina-bookmark-page-gap\)\s*!important/);
+  assert.doesNotMatch(pages, /(?:^|;)\s*(?:grid-template-columns|grid-template-rows|flex-basis):/,
+    "the page wrapper must not become a reserved action rail");
   const tab = declarations('#vitrina-bookmarks-page-tabs > toolbarbutton');
   assert.match(tab, /border:\s*1px\s+solid\s+rgb\(255 255 255 \/ 22%\)\s*!important/);
   assert.match(tab, /color:\s*rgb\(255 255 255 \/ 58%\)\s*!important/);
@@ -44,16 +121,12 @@ test("page actions share row tracks beside compact muted Roman tabs", () => {
   assert.match(tab, /font-weight:\s*700\s*!important/);
   assert.match(tab, /line-height:\s*1\s*!important/);
   const actions = declarations('#vitrina-bookmarks-page-actions');
-  assert.match(actions, /display:\s*grid\s*!important/);
-  assert.match(actions, /grid-template-rows:\s*repeat\(var\(--vitrina-bookmark-rows\),\s*var\(--vitrina-bookmark-row-height\)\)/);
-  assert.match(actions, /grid-template-columns:\s*repeat\(2,\s*var\(--vitrina-bookmark-control-width\)\)/);
-  const hiddenMinus = declarations('#vitrina-bookmarks-page-actions > #vitrina-bookmarks-remove-page[hidden]');
-  assert.match(hiddenMinus, /display:\s*flex\s*!important/);
-  assert.match(hiddenMinus, /visibility:\s*hidden\s*!important/);
-  assert.match(hiddenMinus, /pointer-events:\s*none\s*!important/);
-  assert.match(declarations('#vitrina-bookmarks-add-page'), /align-self:\s*end\s*!important/);
-  assert.match(declarations('#vitrina-bookmarks-remove-page'), /grid-row:\s*1\s*!important/);
-  assert.match(actions, /flex:\s*0\s+0\s+auto\s*!important/);
+  assert.match(actions, /display:\s*contents\s*!important/);
+  assert.doesNotMatch(actions, /(?:^|;)\s*(?:grid[^:]*|flex|(?:min-|max-)?(?:width|height)|padding|margin):/,
+    "page actions cannot reserve a rail beside the selectors");
+  assert.equal(declarations('#vitrina-bookmarks-page-actions > #vitrina-bookmarks-remove-page[hidden]'), "",
+    "page removal belongs to its context menu, not a hidden toolbar slot");
+  assert.doesNotMatch(declarations('#vitrina-bookmarks-remove-page'), /(?:grid-row|grid-column|position|width|height):/);
   const action = declarations('#vitrina-bookmarks-page-actions > toolbarbutton');
   assert.match(action, /border:\s*none\s*!important/);
   assert.match(action, /font-size:\s*18px\s*!important/);
@@ -63,9 +136,15 @@ test("page actions share row tracks beside compact muted Roman tabs", () => {
   assert.match(declarations('#vitrina-bookmarks-add-page::before'), /background:\s*var\(--vitrina-bookmark-label-surface/);
   assert.match(declarations('#vitrina-bookmarks-add-page > .toolbarbutton-text'), /top:\s*-1px\s*!important/);
   assert.match(declarations('#vitrina-bookmarks-remove-page:hover:not([disabled="true"])'), /background:\s*var\(--toolbarbutton-hover-background/);
+  for (const selector of ['#vitrina-bookmarks-page-tabs > toolbarbutton', '#vitrina-bookmarks-page-actions > toolbarbutton']) {
+    const label = declarations(selector + ' > .toolbarbutton-text');
+    assert.match(label, /display:\s*block\s*!important/);
+    assert.match(label, /font:\s*inherit\s*!important/);
+    assert.match(declarations(selector + ':focus-visible'), /outline:\s*1px solid currentColor\s*!important/);
+  }
 });
 
-test("page wrapper overrides the theme hbox rule and reserves wrapped tabs before actions", () => {
+test("page wrapper overrides the theme hbox rule without an extra toolbar-height band", () => {
   const pages = declarations('#PlacesToolbar > hbox#vitrina-bookmarks-pages');
   assert.match(pages, /display:\s*flex\s*!important/);
   assert.match(pages, /width:\s*max-content\s*!important/);
@@ -77,13 +156,15 @@ test("page wrapper overrides the theme hbox rule and reserves wrapped tabs befor
   assert.match(tabs, /scrollbar-width:\s*none\s*!important/, "selector overflow cannot add a scrollbar-height band");
 });
 
-test("row control glyphs use the intermediate size and matching centered slots", () => {
-  const label = declarations('#vitrina-bookmarks-add-row > .toolbarbutton-text');
-  assert.match(label, /font-size:\s*18px\s*!important/);
-  assert.match(label, /line-height:\s*1\s*!important/);
-  const plus = declarations('#vitrina-bookmarks-add-row');
-  assert.match(plus, /align-self:\s*flex-start\s*!important/);
-  assert.match(plus, /margin-block-start:[^;]*var\(--vitrina-bookmark-control-width\)/);
+test("edge plus glyphs retain matching centered native labels", () => {
+  for (const id of ['#vitrina-bookmarks-add-page', '#vitrina-bookmarks-add-row']) {
+    const label = declarations(id + ' > .toolbarbutton-text');
+    assert.match(label, /font-size:\s*18px\s*!important/);
+    assert.match(label, /line-height:\s*1\s*!important/);
+    const button = declarations(id) + (id === '#vitrina-bookmarks-add-page' ? declarations('#vitrina-bookmarks-page-actions > toolbarbutton') : "");
+    assert.match(button, /align-items:\s*center\s*!important/);
+    assert.match(button, /justify-content:\s*center\s*!important/);
+  }
 });
 
 test("bookmark surface adds only a dark subtle hatch behind native cells", () => {
@@ -93,7 +174,8 @@ test("bookmark surface adds only a dark subtle hatch behind native cells", () =>
   assert.match(surface, /rgb\(255 255 255 \/ 2%\)/);
   assert.match(surface, /height:\s*auto\s*!important/);
   assert.match(surface, /max-height:\s*none\s*!important/);
-  assert.doesNotMatch(surface, /(?:^|;)\s*(?:filter|opacity|transform|position|margin|border|width):/,
+  assert.equal(declarationValue(surface,'position'),'relative','outer toolbar anchors overlays without changing normal flow');
+  assert.doesNotMatch(surface, /(?:^|;)\s*(?:filter|opacity|transform|margin|border|width):/,
     "shared toolbar sizing must not recolor icons or alter native cell and hit geometry");
   assert.match(surface, /padding:\s*0 var\(--vitrina-bookmark-inline-padding\)\s*!important/);
 });
@@ -178,28 +260,40 @@ test("remove-row controls reserve one per-row column and hidden controls do not 
   assert.match(declarations('#vitrina-bookmarks-row-controls > .vitrina-bookmarks-remove-row[hidden]'), /display:\s*none\s*!important/);
 });
 
-test("add-row control preserves its square hit slot beneath a rounded tapered tab", () => {
-  const plus = declarations('#vitrina-bookmarks-add-row');
-  assert.match(plus, /position:\s*relative\s*!important/);
-  assert.match(plus, /width:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
-  assert.match(plus, /max-width:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
-  assert.match(plus, /aspect-ratio:\s*1\s*\/\s*1\s*!important/);
-  assert.match(plus, /height:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
-  assert.match(plus, /max-height:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
-  const shape = declarations('#vitrina-bookmarks-add-row::before');
-  assert.match(shape, /content:\s*[\"']\s*[\"']\s*!important/);
-  assert.match(shape, /position:\s*absolute\s*!important/);
-  assert.match(shape, /pointer-events:\s*none\s*!important/);
-  assert.match(shape, /clip-path:\s*path\("M 0 24 C/);
-  assert.match(shape, /border-radius:/);
-  assert.match(shape, /transform:\s*none\s*!important/);
-  assert.doesNotMatch(plus, /transform:/, "square paint and hit slot stay upright");
-  const text = declarations('#vitrina-bookmarks-add-row > .toolbarbutton-text');
-  assert.match(text, /position:\s*relative\s*!important/);
-  assert.match(text, /z-index:\s*1\s*!important/);
-  assert.doesNotMatch(text, /transform:/);
-  assert.match(text, /font-size:\s*18px\s*!important/);
-  assert.match(text, /top:\s*-1px\s*!important/, "optical glyph alignment must not move the input slot");
+test("edge plus controls preserve square native hit targets beneath pointer-transparent rounded paint", () => {
+  const surface = declarations('#PersonalToolbar:has(#PlacesToolbarItems[data-vitrina-bookmark-rows="true"])');
+  assert.match(surface, /--vitrina-bookmark-control-width:\s*24px\s*;/);
+  for (const id of ['#vitrina-bookmarks-add-page', '#vitrina-bookmarks-add-row']) {
+    const plus = declarations(id) + (id === '#vitrina-bookmarks-add-page' ? declarations('#vitrina-bookmarks-page-actions > toolbarbutton') : "");
+    assert.match(plus, /position:\s*absolute\s*!important/);
+    assert.match(plus, /width:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
+    assert.match(plus, /height:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
+    assert.match(plus, /box-sizing:\s*border-box\s*!important/);
+    assert.match(plus, /margin:\s*0\s*!important/);
+    assert.match(plus, /padding:\s*0\s*!important/);
+    assert.doesNotMatch(plus, /(?:rotate|scale|translateY)\(/, "edge reveal moves the square horizontally without rotating or resizing it");
+    const shape = declarations(id + '::before');
+    assert.match(shape, /content:\s*[\"']\s*[\"']\s*!important/);
+    assert.match(shape, /position:\s*absolute\s*!important/);
+    assert.match(shape, /inset:\s*0\s*!important/);
+    assert.match(shape, /pointer-events:\s*none\s*!important/);
+    assert.match(shape, /clip-path:\s*none\s*!important/);
+    assert.match(shape, /border-radius:\s*8px\s*!important/);
+    assert.match(shape, /transform:\s*none\s*!important/);
+    const text = declarations(id + ' > .toolbarbutton-text');
+    assert.match(text, /position:\s*relative\s*!important/);
+    assert.match(text, /z-index:\s*1\s*!important/);
+    assert.doesNotMatch(text, /transform:/);
+    assert.match(text, /font-size:\s*18px\s*!important/);
+    assert.match(text, /top:\s*-1px\s*!important/, "optical glyph alignment must not move the input slot");
+    const hover = declarations(id + ':hover:not([disabled="true"])::before');
+    assert.match(hover, /background:\s*var\(--vitrina-bookmark-hover-background/);
+    assert.match(hover, /box-shadow:\s*var\(--vitrina-bookmark-hover-shadow/);
+  }
+  const rowPlus = declarations('#vitrina-bookmarks-add-row');
+  assert.match(rowPlus, /max-width:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
+  assert.match(rowPlus, /max-height:\s*var\(--vitrina-bookmark-control-width\)\s*!important/);
+  assert.match(rowPlus, /aspect-ratio:\s*1\s*\/\s*1\s*!important/);
 });
 
 test("row minus is a compact square control with the existing hover surface", () => {
@@ -239,13 +333,7 @@ test("drop feedback paints a single cell using both coordinates without adding a
   assert.match(rule, /background-attachment:\s*local/);
 });
 
-test("add-row control and Other Bookmarks occupy normal-flow reserved slots", () => {
-  const plus = declarations('#vitrina-bookmarks-add-row');
-  assert.match(plus, /position:\s*relative\s*!important/);
-  assert.match(plus, /flex:\s*0 0 var\(--vitrina-bookmark-control-width\)/);
-  assert.match(plus, /width:\s*var\(--vitrina-bookmark-control-width\)/);
-  assert.match(plus, /order:\s*4\s*!important/);
-  assert.match(plus, /margin-block-start:\s*calc\(var\(--vitrina-bookmark-rows\)\s*\*\s*var\(--vitrina-bookmark-row-height\)\s*-\s*var\(--vitrina-bookmark-control-width\)\)/);
+test("Other Bookmarks retains its native normal-flow icon slot", () => {
   const other = declarations('#PlacesToolbar:has(> #PlacesToolbarItems[data-vitrina-bookmark-rows="true"]) > #OtherBookmarks');
   assert.match(other, /position:\s*static\s*!important/);
   assert.match(other, /flex:\s*0 0 var\(--vitrina-bookmark-cell-width\)/);

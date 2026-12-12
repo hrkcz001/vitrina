@@ -433,6 +433,7 @@
     --vitrina-bookmark-label-surface: #000;
     --vitrina-bookmark-label-width: 150px;
     --vitrina-bookmark-label-gap: 4px;
+    --vitrina-bookmark-icon-size: 16px;
 }
 
 #PlacesToolbarItems > .bookmark-item {

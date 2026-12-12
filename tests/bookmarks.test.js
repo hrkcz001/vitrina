@@ -101,6 +101,31 @@ test("keeps native bookmark nodes in Places order with two explicit default rows
   cleanup();
 });
 
+test("edge plus proximity reveals only the nearby side and leaves native hits untouched", () => {
+  const f=fixture();
+  f.toolbar.rect={left:0,top:32,right:1366,bottom:88,width:1366,height:56};
+  const original=f.win.getComputedStyle;
+  f.win.getComputedStyle=e=>e===f.toolbar ? {getPropertyValue:k=>k==="--vitrina-bookmark-reveal-distance" ? "6px" : ""} : original(e);
+  const cleanup=f.api.setup(f.win);f.flush();
+  const left=f.doc.getElementById("vitrina-bookmarks-add-page"),right=f.doc.getElementById("vitrina-bookmarks-add-row");
+  assert.equal(left.parentNode.parentNode,f.toolbar,"page action must use the same outer toolbar anchor as proximity");
+  assert.equal(right.parentNode,f.toolbar,"row action must not follow empty Places centering");
+  const event=f.toolbar.emit("mousemove",{clientX:4,clientY:74});
+  assert.equal(left.hasAttribute("data-near"),true);
+  assert.equal(right.hasAttribute("data-near"),false);
+  assert.equal(!!event.defaultPrevented,false,"proximity is observation, not an input overlay");
+  f.toolbar.emit("mousemove",{clientX:15,clientY:46});
+  assert.equal(left.hasAttribute("data-near"),false,"selector centers must not reveal an overlay over themselves");
+  f.toolbar.emit("mousemove",{clientX:1362,clientY:74});
+  assert.equal(left.hasAttribute("data-near"),false);
+  assert.equal(right.hasAttribute("data-near"),true);
+  f.toolbar.emit("mouseleave");
+  assert.equal(right.hasAttribute("data-near"),false);
+  cleanup();
+  assert.equal(f.toolbar.listeners.get("mousemove").size,0);
+  assert.equal(f.toolbar.listeners.get("mouseleave").size,0);
+});
+
 test("add row is a small separate control and persists an empty usable row", () => {
   const f = fixture(JSON.stringify({ version: 1, rowCount: 2, rows: { [B]: 1 } }));
   const cleanup = f.api.setup(f.win); f.flush();
@@ -120,6 +145,12 @@ test("add row is a small separate control and persists an empty usable row", () 
 
 const minusAt = (f, row) => f.doc.getElementById(`vitrina-bookmarks-remove-row-${row}`);
 const pageAt = (f, page) => f.doc.getElementById(`vitrina-bookmarks-page-${page}`);
+function openPageMenu(f, page = f.api.getState(f.win).activePage) {
+  const menu=f.doc.getElementById("vitrina-bookmarks-page-menu");
+  menu.triggerNode=pageAt(f,page);
+  menu.emit("popupshowing");
+  return f.doc.getElementById("vitrina-bookmarks-remove-page");
+}
 
 test("new bookmark pages start empty and switching restores the exact legacy layout", () => {
   const raw = JSON.stringify({version:1,rowCount:3,rows:{[A]:2,[B]:1},columns:{[A]:8,[B]:4}});
@@ -132,7 +163,7 @@ test("new bookmark pages start empty and switching restores the exact legacy lay
   assert.equal(pageAt(f, 0).getAttribute("tooltiptext"), "Bookmark page I");
   assert.equal(f.doc.getElementById("vitrina-bookmarks-page-tabs").contains(pageAt(f, 0)), true);
   assert.equal(f.doc.getElementById("vitrina-bookmarks-page-actions").contains(plus), true,
-    "page actions have a fixed sibling column");
+    "page plus remains outside the native indexed bookmark children");
   plus.emit("command"); f.flush();
   const state = f.api.getState(f.win);
   assert.equal(state.version, 2);
@@ -300,6 +331,68 @@ test("rows are shared across pages and an occupied remote row has a disabled exp
   cleanup();
 });
 
+test("page removal lives only in the selector context menu and cleans up", () => {
+  const f=fixture(JSON.stringify({version:2,rowCount:2,pageCount:3,activePage:1,pages:{[B]:2}}));
+  const cleanup=f.api.setup(f.win);f.flush();
+  const minus=f.doc.getElementById("vitrina-bookmarks-remove-page");
+  assert.equal(minus.localName,"menuitem","no page minus may occupy the bookmark toolbar");
+  const menu=minus.parentNode;
+  assert.equal(menu.localName,"menupopup");
+  assert.equal(f.toolbar.contains(menu),false,"popup must not reserve space inside bookmarks");
+  assert.equal(pageAt(f,1).getAttribute("context"),menu.id);
+  cleanup();
+  assert.equal(f.doc.getElementById(menu.id),null);
+  assert.equal(minus.listeners.get("command").size,0);
+});
+
+test("selector context menu removes its targeted empty page without activating it", () => {
+  const f=fixture(JSON.stringify({version:2,rowCount:2,pageCount:4,activePage:3,pages:{[A]:0,[B]:3},rows:{[B]:1},columns:{[B]:7}}));
+  const cleanup=f.api.setup(f.win);f.flush();
+  const menu=f.doc.getElementById("vitrina-bookmarks-page-menu");
+  const minus=f.doc.getElementById("vitrina-bookmarks-remove-page");
+  menu.triggerNode=pageAt(f,1);
+  menu.emit("popupshowing");
+  assert.equal(minus.hidden,false);
+  assert.equal(minus.disabled,false);
+  assert.equal(f.api.getState(f.win).activePage,3,"right click does not select another page");
+  minus.emit("command");f.flush();
+  const state=f.api.getState(f.win);
+  assert.equal(state.pageCount,3);
+  assert.equal(state.activePage,2,"keep the same logical current page after compaction");
+  assert.equal(state.pages[B],2);
+  assert.equal(state.rows[B],1);
+  assert.equal(state.columns[B],7);
+  menu.emit("popuphidden");
+  menu.triggerNode=pageAt(f,0);
+  menu.emit("popupshowing");
+  assert.equal(minus.disabled,true,"occupied page has no destructive action");
+  const writes=f.prefs.writes;
+  minus.emit("command");f.flush();
+  assert.equal(f.prefs.writes,writes,"occupancy is checked again at command time");
+  menu.triggerNode=f.items.children[0];
+  assert.equal(menu.emit("popupshowing").defaultPrevented,true,"foreign targets cannot open this popup");
+  cleanup();
+  assert.equal(menu.listeners.get("popupshowing").size,0);
+  assert.equal(menu.listeners.get("popuphidden").size,0);
+});
+
+test("page-menu target expires on preference changes and cannot fall back to another page", () => {
+  const f=fixture(JSON.stringify({version:2,rowCount:2,pageCount:4,activePage:3,pages:{[A]:0,[B]:0}}));
+  const cleanup=f.api.setup(f.win);f.flush();
+  const menu=f.doc.getElementById("vitrina-bookmarks-page-menu");
+  const minus=f.doc.getElementById("vitrina-bookmarks-remove-page");
+  let closed=0;
+  menu.hidePopup=()=>{closed++;menu.emit("popuphidden");};
+  menu.triggerNode=pageAt(f,1);menu.emit("popupshowing");
+  f.prefs.setStringPref(PREF,JSON.stringify({version:2,rowCount:2,pageCount:3,activePage:2,pages:{[A]:0,[B]:0}}));
+  f.flush();
+  assert.ok(closed>0,"another window's layout change dismisses the now-stale menu");
+  const writes=f.prefs.writes;
+  minus.emit("command");f.flush();
+  assert.equal(f.prefs.writes,writes,"an expired command may not remove the active or renumbered page");
+  cleanup();
+});
+
 test("only empty pages can be removed and later page membership compacts without sorting", () => {
   const f=fixture(JSON.stringify({version:2,rowCount:2,pageCount:3,activePage:1,pages:{[B]:2},rows:{[A]:1,[B]:1},columns:{[A]:8,[B]:5}}));
   const cleanup=f.api.setup(f.win); f.flush();
@@ -307,7 +400,7 @@ test("only empty pages can be removed and later page membership compacts without
   assert.ok(minus);
   assert.equal(minus.hidden,false);
   const native=[...f.items.children];
-  minus.emit("command");f.flush();
+  openPageMenu(f).emit("command");f.flush();
   const state=f.api.getState(f.win);
   assert.equal(state.pageCount,2);
   assert.equal(state.activePage,1);
@@ -634,14 +727,14 @@ test("pending native transfers block structural deletion across windows until ca
   other.doc.getElementById("vitrina-bookmarks-add-row").emit("command");other.flush();
   assert.equal(other.api.getState(other.win).pageCount,4,"adding pages remains available during transfers");
   assert.equal(other.api.getState(other.win).rowCount,4,"adding rows remains available during transfers");
-  const blocked=()=>{const writes=f.prefs.writes;other.doc.getElementById("vitrina-bookmarks-remove-page").emit("command");minusAt(other,0).emit("command");assert.equal(f.prefs.writes,writes,"unresolved transfers must not allow index renumbering");};
+  const blocked=()=>{const writes=f.prefs.writes;openPageMenu(other).emit("command");minusAt(other,0).emit("command");assert.equal(f.prefs.writes,writes,"unresolved transfers must not allow index renumbering");};
   blocked();
   finishes[0]([C]);await settle(f);blocked();
   finishes[1]();await settle(f);await settle(other);
   const state=f.api.getState(f.win);
   assert.equal(state.pages[C],2,"completion uses original captured page");assert.equal(state.rows[C],1);
   assert.equal(state.columns[A],8);assert.equal(state.columns[B],4);
-  other.doc.getElementById("vitrina-bookmarks-remove-page").emit("command");minusAt(other,0).emit("command");other.flush();
+  openPageMenu(other).emit("command");minusAt(other,0).emit("command");other.flush();
   assert.equal(other.api.getState(other.win).pageCount,3);assert.equal(other.api.getState(other.win).rowCount,3);
   cleanup();cleanupOther();
 });
@@ -650,15 +743,15 @@ test("transfer rejection, synchronous failure and teardown release the shared de
   const raw=JSON.stringify({version:2,rowCount:3,pageCount:3,activePage:2,rows:{[A]:2,[B]:2}});
   const f=fixture(raw),other=fixture("",[A,B],f);nativeTransfer(f);nativeTransfer(other);
   const cleanup=f.api.setup(f.win),cleanupOther=other.api.setup(other.win);f.flush();other.flush();
-  const removeEmptyPage=()=>{other.doc.getElementById("vitrina-bookmarks-remove-page").emit("command");return JSON.parse(f.prefs.value).pageCount;};
+  const removeEmptyPage=()=>{openPageMenu(other).emit("command");return JSON.parse(f.prefs.value).pageCount;};
   f.win.PlacesUIUtils.handleTransferItems=()=>Promise.reject(Error("expected rejection"));
   f.toolbar.emit("drop",{clientX:50,clientY:42,dataTransfer:transfer([{uri:"https://example.test/"}],"copy","text/x-moz-url")});
   await settle(f);assert.equal(removeEmptyPage(),2,"rejected promise releases the guard");
-  f.prefs.value=raw;
+  f.prefs.setStringPref(PREF,raw);f.flush();other.flush();
   f.win.PlacesControllerDragHelper.onDrop=()=>{throw Error("expected sync failure");};
   f.toolbar.emit("drop",{clientX:50,clientY:42,dataTransfer:transfer([{uri:"javascript:alert(1)"}],"copy","text/x-moz-url")});
   assert.equal(removeEmptyPage(),2,"synchronous native failure releases the guard");
-  f.prefs.value=raw;
+  f.prefs.setStringPref(PREF,raw);f.flush();other.flush();
   let finish;f.win.PlacesUIUtils.handleTransferItems=()=>new Promise(resolve=>finish=resolve);
   f.api.setup(f.win);
   f.toolbar.emit("drop",{clientX:50,clientY:42,dataTransfer:transfer([{uri:"https://example.test/"}],"copy","text/x-moz-url")});
@@ -677,7 +770,7 @@ test("native transfer guard remains held through completion mapping", async () =
   f.prefs.setStringPref=function(key,value) {
     if (key===PREF && JSON.parse(value).pages?.[C]===1) {
       const before=this.writes;
-      f.doc.getElementById("vitrina-bookmarks-remove-page").emit("command");
+      openPageMenu(f).emit("command");
       removedDuringMapping=this.writes!==before;
     }
     return write(key,value);

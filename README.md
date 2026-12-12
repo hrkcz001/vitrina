@@ -59,11 +59,16 @@ vitrina launch
 ## Bookmark pages
 
 Square Roman-numeral page buttons on the far left fill vertically, then start
-another column when they reach the shared row count. Separate `+` and `−`
-actions use the same vertical flow and sit side by side with a single row.
-The left `+` creates and
-selects an empty page; its `−` removes only the selected empty page. Existing
-bookmarks and their exact row/column positions remain on page I when upgrading.
+another column when they reach the shared row count. They use the same size and
+vertical inset as ordinary bookmark icons in each theme. Right-click a page
+number and choose `Remove empty bookmark page` to remove that page without
+changing the current selection first. Occupied pages cannot be removed.
+
+The left `+` creates and selects an empty page. Both `+` controls peek 3px from
+the window edges and slide into view when the pointer approaches the edge or
+when reached by keyboard focus. They do not reserve space or add toolbar height.
+Existing bookmarks and their exact row/column positions remain on page I when
+upgrading.
 
 To move a bookmark or folder to another page, drag it over that page's number,
 wait for the page to switch, then drop into the target cell. Native Places

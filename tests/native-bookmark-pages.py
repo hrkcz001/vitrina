@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import time
@@ -59,11 +60,11 @@ p.button=g=>p.nodes().find(e=>e._placesNode.bookmarkGuid===g);
 p.raw=()=>Services.prefs.getStringPref('extensions.vitrina.bookmarks.rows','');
 p.state=()=>JSON.parse(p.raw());
 p.listener=e=>{
-  const control=e.composedPath().find(n=>n?.localName==='toolbarbutton' && n.id?.startsWith('vitrina-bookmarks-'));
-  if(p.events.length<500)p.events.push({type:e.type,trusted:e.isTrusted,id:control?.id||null,time:performance.now(),
+  const control=e.composedPath().find(n=>['toolbarbutton','menuitem'].includes(n?.localName) && n.id?.startsWith('vitrina-bookmarks-'));
+  if(p.events.length<2000)p.events.push({type:e.type,trusted:e.isTrusted,id:control?.id||null,time:performance.now(),
     guid:e.target?._placesNode?.bookmarkGuid||null});
 };
-p.types=['pointerdown','pointerup','click','command','dragstart','dragover','drop','wheel'];
+p.types=['mousemove','contextmenu','pointerdown','pointerup','click','command','dragstart','dragover','drop','wheel'];
 for(const type of p.types)document.addEventListener(type,p.listener,true);
 p.observer={observe(){p.changes.push({time:performance.now(),raw:p.raw()});}};
 Services.prefs.addObserver('extensions.vitrina.bookmarks.rows',p.observer);
@@ -149,11 +150,190 @@ class UI:
         self.receipt['checks'].append(label)
         return saved
 
-    def click(self, control_id, disabled=False):
+    def move_pointer(self, x, y):
+        self.m.actions.perform([{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'},
+                                'actions': [{'type': 'pointerMove', 'duration': 0, 'origin': 'viewport',
+                                             'x': round(x), 'y': round(y)}]}])
+
+    def park_pointer(self):
+        point = self.js("""
+          const r=document.getElementById('PersonalToolbar').getBoundingClientRect();
+          return {x:r.x+r.width/2,y:r.y+Math.min(14,r.height/2)};
+        """)
+        self.move_pointer(point['x'], point['y'])
+        self.wait("""
+          return ['vitrina-bookmarks-add-page','vitrina-bookmarks-add-row'].every(id=>{
+            const e=document.getElementById(id),s=getComputedStyle(e),m=new DOMMatrixReadOnly(s.transform);
+            const peek=parseFloat(s.getPropertyValue('--vitrina-bookmark-plus-peek'));
+            return !e.hasAttribute('data-near') && !e.matches(':hover,:focus-visible') &&
+              Math.abs(Math.abs(m.m41)-(e.getBoundingClientRect().width-peek))<.1 &&
+              !e.getAnimations().some(a=>a.pending||a.playState==='running');
+          });
+        """)
+
+    def reveal_plus(self, control_id):
+        require(control_id in ('vitrina-bookmarks-add-page', 'vitrina-bookmarks-add-row'),
+                f'Not an edge plus: {control_id}')
+        # Start away from either edge so even repeated adds require a real move.
+        self.park_pointer()
+        point = self.js("""
+          const toolbar=document.getElementById('PersonalToolbar'),r=toolbar.getBoundingClientRect(),s=getComputedStyle(toolbar);
+          const distance=parseFloat(s.getPropertyValue('--vitrina-bookmark-reveal-distance'));
+          const size=parseFloat(s.getPropertyValue('--vitrina-bookmark-control-width'));
+          if(!(distance>0&&size>0))throw new Error('Missing bookmark proximity tokens');
+          const edgeOffset=Math.min(distance/2,size/2);
+          const x=arguments[0]==='vitrina-bookmarks-add-page' ? r.left+edgeOffset : r.right-edgeOffset;
+          return {x,y:r.bottom-2-size/2,distance,size,edgeOffset,
+            withinReveal:x>=r.left&&x<=r.left+distance || x<=r.right&&x>=r.right-distance,
+            start:window.__bookmarkPagesProbe.events.length};
+        """, [control_id])
+        require(point['edgeOffset'] > 0 and point['withinReveal'],
+                f'Edge-plus approach point is outside the trusted reveal zone: {control_id}: {point}')
+        self.move_pointer(point['x'], point['y'])
+        revealed = self.wait("""
+          const e=document.getElementById(arguments[0]),s=getComputedStyle(e),m=new DOMMatrixReadOnly(s.transform);
+          if(e.getAttribute('data-near')!=='true' || Math.abs(m.m41)>.1 || Math.abs(m.m42)>.1 ||
+            e.getAnimations().some(a=>a.pending||a.playState==='running'))return false;
+          const r=e.getBoundingClientRect(),x=e.id==='vitrina-bookmarks-add-page' ? r.left+2 : r.right-2;
+          const t=document.elementFromPoint(x,r.y+r.height/2);
+          return {rect:r.toJSON(),position:s.position,bottom:s.bottom,border:s.borderTopWidth,hit:t===e||e.contains(t)};
+        """, [control_id])
+        center = self.js("""
+          const e=document.getElementById(arguments[0]),r=e.getBoundingClientRect();
+          // Selectors retain priority over the overlapping part of the left
+          // overlay. Use its exposed outer edge, not the selector's center.
+          const x=e.id==='vitrina-bookmarks-add-page' ? r.left+2 : r.right-2;
+          return {x,y:r.y+r.height/2};
+        """, [control_id])
+        # Enter the exposed native target only after the edge reveal finishes.
+        self.move_pointer(center['x'], center['y'])
+        revealed = self.wait("""
+          const e=document.getElementById(arguments[0]),s=getComputedStyle(e),m=new DOMMatrixReadOnly(s.transform);
+          if(!(e.matches(':hover,:focus-visible') || e.getAttribute('data-near')==='true') ||
+            Math.abs(m.m41)>.1 || Math.abs(m.m42)>.1 || e.getAnimations().some(a=>a.pending||a.playState==='running'))return false;
+          const r=e.getBoundingClientRect(),x=e.id==='vitrina-bookmarks-add-page' ? r.left+2 : r.right-2;
+          const t=document.elementFromPoint(x,r.y+r.height/2);
+          return {rect:r.toJSON(),position:s.position,bottom:s.bottom,border:s.borderTopWidth,hit:t===e||e.contains(t)};
+        """, [control_id])
+        events = self.js('return window.__bookmarkPagesProbe.events.slice(arguments[0])', [point['start']])
+        require(any(e['type'] == 'mousemove' and e['trusted'] for e in events),
+                f'Edge plus reveal has no observed trusted pointer movement: {control_id}: {events}')
+        require(revealed['hit'], f'Revealed edge plus is occluded: {control_id}: {revealed}')
+        self.receipt.setdefault('plusReveals', []).append({'id': control_id, 'point': point, 'center': center,
+                                                        'revealed': revealed, 'events': events})
+        return revealed
+
+    def open_page_menu(self, selector_id=None, preserve_pointer=False):
+        if not preserve_pointer:
+            self.park_pointer()
+        hit = self.js("""
+          const e=arguments[0] ? document.getElementById(arguments[0]) :
+            document.querySelector('#vitrina-bookmarks-page-tabs > toolbarbutton[aria-pressed="true"]');
+          if(!e)throw new Error('Missing page context target');
+          e.scrollIntoView({block:'nearest',inline:'nearest'});
+          const r=e.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+          const t=document.elementFromPoint(x,y);
+          return {id:e.id,x,y,hit:t===e||e.contains(t),context:e.getAttribute('context'),
+            raw:window.__bookmarkPagesProbe.raw(),start:window.__bookmarkPagesProbe.events.length};
+        """, [selector_id])
+        require(hit['hit'] and hit['context'] == 'vitrina-bookmarks-page-menu',
+                f'Page has no hit-testable native context menu: {hit}')
+        self.m.actions.perform([{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'},
+                                'actions': [
+                                    {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': hit['x'], 'y': hit['y']},
+                                    {'type': 'pointerDown', 'button': 2}, {'type': 'pointerUp', 'button': 2}]}])
+        menu = self.wait("""
+          const menu=document.getElementById('vitrina-bookmarks-page-menu');
+          if(menu.state!=='open')return false;
+          const e=document.getElementById('vitrina-bookmarks-remove-page');
+          return {state:menu.state,trigger:menu.triggerNode?.closest('toolbarbutton')?.id,
+            tag:e.localName,label:e.getAttribute('label'),hidden:e.hidden,disabled:e.disabled,
+            outsideToolbar:!document.getElementById('PersonalToolbar').contains(e),
+            raw:window.__bookmarkPagesProbe.raw()};
+        """)
+        menu['documentHit'] = self.js("""
+          const e=document.getElementById('vitrina-bookmarks-remove-page'),r=e.getBoundingClientRect();
+          const t=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+          return {rect:r.toJSON(),hit:t===e||e.contains(t),visibility:getComputedStyle(e).visibility,
+            display:getComputedStyle(e).display};
+        """)
+        events = self.js('return window.__bookmarkPagesProbe.events.slice(arguments[0])', [hit['start']])
+        require(any(e['type'] == 'contextmenu' and e['trusted'] and e['id'] == hit['id'] for e in events),
+                f'Page menu has no observed trusted context click: {events}')
+        require(menu['trigger'] == hit['id'] and menu['tag'] == 'menuitem' and menu['outsideToolbar'] and
+                menu['label'] == 'Remove empty bookmark page' and menu['raw'] == hit['raw'],
+                f'Context menu did not target the clicked page without changing state: {menu}')
+        self.receipt.setdefault('contextMenus', []).append({'hit': hit, 'menu': menu, 'events': events})
+        self.capture(f"bookmark-page-menu-open-{len(self.receipt['contextMenus'])}")
+        return menu
+
+    def close_page_menu(self):
+        self.m.actions.perform([{'type': 'key', 'id': 'page-menu-keyboard', 'actions': [
+            {'type': 'keyDown', 'value': '\ue00c'}, {'type': 'keyUp', 'value': '\ue00c'}]}])
+        self.wait("return document.getElementById('vitrina-bookmarks-page-menu').state==='closed'")
+
+    def expire_page_menu(self, selector_id, expected):
+        menu = self.open_page_menu(selector_id)
+        require(not menu['disabled'], f'Expiry fixture page unexpectedly disabled: {menu}')
+        start = len(self.js('return window.__bookmarkPagesProbe.events'))
+        changed = self.js("""
+          const p=window.__bookmarkPagesProbe,s=p.state(),raw=JSON.stringify(s,null,2)+'\\n';
+          Services.prefs.setStringPref('extensions.vitrina.bookmarks.rows',raw);
+          return raw;
+        """)
+        expired = self.wait("""
+          const menu=document.getElementById('vitrina-bookmarks-page-menu'),e=document.getElementById('vitrina-bookmarks-remove-page');
+          if(menu.state!=='closed' || !e.hidden)return false;
+          const s=window.__bookmarkPagesProbe.state();
+          return {raw:window.__bookmarkPagesProbe.raw(),pageCount:s.pageCount,activePage:s.activePage};
+        """)
+        events = self.js('return window.__bookmarkPagesProbe.events.slice(arguments[0])', [start])
+        require(expired['raw'] == changed and expired['pageCount'] == expected['pageCount'] and
+                expired['activePage'] == expected['activePage'] and
+                not any(e['type'] == 'command' for e in events),
+                f'Preference change did not expire the explicit page-menu target: {expired}, events={events}')
+        self.receipt.setdefault('checks', []).append('preference change clears page-menu target without active-page fallback')
+        self.receipt.setdefault('pageMenuExpiry', []).append({'selector': selector_id, 'menu': menu,
+                                                               'expired': expired, 'events': events})
+
+    def click(self, control_id, disabled=False, preserve_pointer=False):
+        if control_id in ('vitrina-bookmarks-add-page', 'vitrina-bookmarks-add-row'):
+            self.reveal_plus(control_id)
+        elif control_id == 'vitrina-bookmarks-remove-page':
+            menu = self.open_page_menu()
+            require(menu['disabled'] is disabled, f'Unexpected page-menu disabled state: {menu}')
+            activation_start = len(self.js('return window.__bookmarkPagesProbe.events'))
+            self.m.find_element('id', control_id).click()
+            self.settle()
+            events = self.js('return window.__bookmarkPagesProbe.events.slice(arguments[0])', [activation_start])
+            activation = [e for e in events if e['id'] == control_id and e['type'] in ('click', 'command')]
+            after = self.js('return window.__bookmarkPagesProbe.raw()')
+            if disabled:
+                require(not any(e['type'] == 'command' for e in activation) and after == menu['raw'],
+                        f'Disabled page menu item changed state: {events}, before={menu["raw"]}, after={after}')
+            else:
+                require(any(e['trusted'] for e in activation) and any(e['type'] == 'command' and e['trusted'] for e in activation),
+                        f'No trusted native page-menu activation: {events}')
+                self.wait('return window.__bookmarkPagesProbe.raw()!==arguments[0]', [menu['raw']])
+                self.wait("return document.getElementById('vitrina-bookmarks-page-menu').state==='closed'")
+            self.receipt['pointerInputs'].append({'id': control_id, 'disabled': disabled,
+                                                   'nativeMenuClick': True, 'popupDocumentHit': menu['documentHit'],
+                                                   'events': events})
+            if disabled:
+                self.close_page_menu()
+            return
+        if re.fullmatch(r'vitrina-bookmarks-page-\d+', control_id):
+            # Start outside the edge reveal zone, then expose overflowed tabs
+            # before measuring their real trusted pointer target.
+            if not preserve_pointer:
+                self.park_pointer()
+            self.js("document.getElementById(arguments[0]).scrollIntoView({block:'nearest',inline:'nearest'});", [control_id])
         hit = self.js("""
           const e=document.getElementById(arguments[0]);
           if(!e)throw new Error('Missing native control: '+arguments[0]);
-          const r=e.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+          const r=e.getBoundingClientRect(),x=Math.round(
+            arguments[0]==='vitrina-bookmarks-add-page' ? r.left+2 :
+            arguments[0]==='vitrina-bookmarks-add-row' ? r.right-2 : r.x+r.width/2),y=Math.round(r.y+r.height/2);
           const target=document.elementFromPoint(x,y),s=getComputedStyle(e);
           return {x,y,width:r.width,height:r.height,display:s.display,visibility:s.visibility,
             disabled:!!e.disabled,hit:e===target||e.contains(target),start:window.__bookmarkPagesProbe.events.length};
@@ -170,10 +350,15 @@ class UI:
         events = self.js("return window.__bookmarkPagesProbe.events.slice(arguments[0])", [hit['start']])
         activation = [e for e in events if e['id'] == control_id and e['type'] in ('click', 'command')]
         if disabled:
-            require(not any(e['type'] == 'command' for e in activation), "Disabled row minus issued a command")
+            require(not any(e['type'] == 'command' for e in activation), f"Disabled control issued a command: {control_id}")
         else:
             require(any(e['trusted'] for e in activation), f"No trusted control activation: {control_id}: {events}")
         self.receipt['pointerInputs'].append({'id': control_id, 'disabled': disabled, 'hit': hit, 'events': events})
+        if control_id == 'vitrina-bookmarks-remove-page':
+            if disabled:
+                self.close_page_menu()
+            else:
+                self.wait("return document.getElementById('vitrina-bookmarks-page-menu').state==='closed'")
 
     def capture(self, name):
         path = self.output / (name + '.png')
@@ -184,11 +369,24 @@ class UI:
         self.receipt['screenshots'].append(path.name)
 
     def row_add_geometry(self, label):
+        self.park_pointer()
         data = self.js("""
-          const e=document.getElementById('vitrina-bookmarks-add-row'),s=getComputedStyle(e);
-          const r=e.getBoundingClientRect(),paint=getComputedStyle(e,'::before');
-          const target=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-          const labelStyle=getComputedStyle(e.querySelector('.toolbarbutton-text'));
+          const toolbar=document.getElementById('PersonalToolbar');
+          const toolbarRect=toolbar.getBoundingClientRect();
+          const controls=['vitrina-bookmarks-add-page','vitrina-bookmarks-add-row'].map(id=>{
+            const e=document.getElementById(id),s=getComputedStyle(e),r=e.getBoundingClientRect();
+            const paint=getComputedStyle(e,'::before'),label=e.querySelector('.toolbarbutton-text');
+            // The control center is intentionally outside the viewport while
+            // parked. Hit-test the visible sliver, not its off-window center.
+            const visibleWidth=Math.max(0,Math.min(r.right,toolbarRect.right)-Math.max(r.left,toolbarRect.left));
+            const labelStyle=getComputedStyle(label),target=document.elementFromPoint(
+              Math.max(r.left,toolbarRect.left)+visibleWidth/2,r.y+r.height/2);
+            return {id,rect:r.toJSON(),hit:target===e||e.contains(target),position:s.position,
+              bottom:s.bottom,right:s.right,left:s.left,transform:s.transform,
+              near:e.getAttribute('data-near'),visibleWidth,
+              clipPath:paint.clipPath,pointerEvents:paint.pointerEvents,background:paint.backgroundColor,
+              fontSize:parseFloat(labelStyle.fontSize),labelTop:labelStyle.top,labelTransform:labelStyle.transform};
+          });
           const minus=[...document.querySelectorAll('#vitrina-bookmarks-row-controls > .vitrina-bookmarks-remove-row')]
             .filter(n=>getComputedStyle(n).display!=='none').map(n=>{
               const box=n.getBoundingClientRect(),glyph=getComputedStyle(n.querySelector('.toolbarbutton-text'));
@@ -197,75 +395,95 @@ class UI:
                 fontSize:parseFloat(glyph.fontSize),labelTop:glyph.top,labelTransform:glyph.transform};
             });
           const grid=document.getElementById('vitrina-bookmarks-row-controls');
-          return {rect:r.toJSON(),size:parseFloat(s.getPropertyValue('--vitrina-bookmark-control-width')),
-            rowHeight:parseFloat(s.getPropertyValue('--vitrina-bookmark-row-height')),grid:grid.getBoundingClientRect().toJSON(),minus,
+          return {controls,toolbar:toolbarRect.toJSON(),size:parseFloat(getComputedStyle(toolbar).getPropertyValue('--vitrina-bookmark-control-width')),
+            rowHeight:parseFloat(getComputedStyle(toolbar).getPropertyValue('--vitrina-bookmark-row-height')),grid:grid.getBoundingClientRect().toJSON(),minus,
             rows:document.getElementById('PlacesToolbarItems').style.getPropertyValue('--vitrina-bookmark-rows'),
-            hit:target===e||e.contains(target),clipPath:paint.clipPath,transform:paint.transform,
-            fontSize:parseFloat(labelStyle.fontSize),labelTop:labelStyle.top,labelTransform:labelStyle.transform};
+            toolbarHeight:toolbarRect.height};
         """)
-        rect, size = data['rect'], data['size']
-        require(size > 0 and abs(rect['width'] - size) < .5 and abs(rect['height'] - size) < .5,
-                f'{label}: row plus is not a compact square: {data}')
-        require(data['hit'] and data['clipPath'].startswith('path(') and data['transform'] == 'none' and
-                data['labelTransform'] == 'none', f'{label}: row plus paint or hit target is invalid: {data}')
-        require(data['fontSize'] == 18 and data['labelTop'] == '-1px',
-                f'{label}: only the 18px plus glyph should receive the optical correction: {data}')
+        require(data['size'] == 24 and data['rowHeight'] == 28,
+                f'{label}: edge-plus tokens changed: {data}')
+        require(abs(data['toolbarHeight'] - int(data['rows']) * data['rowHeight']) < .5,
+                f'{label}: plus controls changed the fixed toolbar height: {data}')
+        for control in data['controls']:
+            rect = control['rect']
+            require(control['position'] == 'absolute' and control['hit'] and
+                    abs(rect['width'] - 24) < .5 and abs(rect['height'] - 24) < .5 and
+                    abs(rect['bottom'] - (data['toolbar']['bottom'] - 2)) < .5,
+                    f'{label}: edge plus is not a 24px absolute bottom-2 hit target: {control}')
+            edge = abs(rect['right'] - data['toolbar']['left']) if control['id'] == 'vitrina-bookmarks-add-page' else abs(rect['left'] - data['toolbar']['right'])
+            require(abs(control['visibleWidth'] - 3) < .5 and edge <= 3.5 and control['fontSize'] == 18 and
+                    control['labelTop'] == '-1px' and control['labelTransform'] == 'none',
+                    f'{label}: edge plus does not retain the 3px peek or optical glyph contract: {control}')
+            require(control['pointerEvents'] == 'none' and control['background'] != 'rgba(0, 0, 0, 0)',
+                    f'{label}: edge plus paint layer is not pointer-transparent and painted: {control}')
         row_height = data['rowHeight']
         for minus in data['minus']:
             box = minus['rect']
-            expected_top = data['grid']['top'] + minus['row'] * row_height + (row_height - size) / 2
-            require(abs(box['width'] - size) < .5 and abs(box['height'] - size) < .5 and
+            expected_top = data['grid']['top'] + minus['row'] * row_height + (row_height - data['size']) / 2
+            require(abs(box['width'] - data['size']) < .5 and abs(box['height'] - data['size']) < .5 and
                     abs(box['top'] - expected_top) < .5 and minus['hit'],
                     f'{label}: row minus highlight is not centered in its track: {minus}')
             require(minus['fontSize'] == 18 and minus['labelTop'] in ('auto', '0px') and
                     minus['labelTransform'] == 'none', f'{label}: row minus glyph is shifted or oversized: {minus}')
-        require(abs(rect['bottom'] - data['grid']['bottom']) < .5,
-                f'{label}: the plus tab must meet the lower bookmark edge: {data}')
         self.receipt.setdefault('rowAddGeometry', []).append({'label': label, **data})
 
     def selector_geometry(self, row_count, page_count):
+        self.park_pointer()
         data = self.js("""
           const items=document.getElementById('PlacesToolbarItems'),pages=document.getElementById('vitrina-bookmarks-pages');
           const tabs=document.getElementById('vitrina-bookmarks-page-tabs'),actions=document.getElementById('vitrina-bookmarks-page-actions');
-          const controls=[...tabs.children,...actions.children].filter(e=>getComputedStyle(e).display!=='none');
+          const toolbar=document.getElementById('PersonalToolbar');
+          const controls=[...tabs.children].filter(e=>getComputedStyle(e).display!=='none');
+          const pagePlus=document.getElementById('vitrina-bookmarks-add-page');
+          const menu=document.getElementById('vitrina-bookmarks-page-menu');
           return {container:pages.getBoundingClientRect().toJSON(),parent:items.parentNode.getBoundingClientRect().toJSON(),
             grid:items.getBoundingClientRect().toJSON(),tabs:tabs.getBoundingClientRect().toJSON(),actions:actions.getBoundingClientRect().toJSON(),
+            toolbar:toolbar.getBoundingClientRect().toJSON(),
             display:getComputedStyle(tabs).display,flow:getComputedStyle(tabs).gridAutoFlow,
+            align:getComputedStyle(tabs).alignItems,rowGap:parseFloat(getComputedStyle(tabs).rowGap),
+            columnGap:parseFloat(getComputedStyle(tabs).columnGap),actionsDisplay:getComputedStyle(actions).display,
             size:parseFloat(getComputedStyle(tabs).getPropertyValue('--vitrina-bookmark-page-size')),
-            gap:parseFloat(getComputedStyle(tabs).gap),
-            actionSize:parseFloat(getComputedStyle(actions).getPropertyValue('--vitrina-bookmark-control-width')),
+            iconSize:parseFloat(getComputedStyle(toolbar).getPropertyValue('--vitrina-bookmark-icon-size')),
+            rowHeight:parseFloat(getComputedStyle(toolbar).getPropertyValue('--vitrina-bookmark-row-height')),
+            actionSize:parseFloat(getComputedStyle(toolbar).getPropertyValue('--vitrina-bookmark-control-width')),
+            pagePlus:{rect:pagePlus.getBoundingClientRect().toJSON(),position:getComputedStyle(pagePlus).position,
+              bottom:getComputedStyle(pagePlus).bottom,visibleWidth:Math.max(0,Math.min(pagePlus.getBoundingClientRect().right,toolbar.getBoundingClientRect().right)-Math.max(pagePlus.getBoundingClientRect().left,toolbar.getBoundingClientRect().left))},
+            menu:{tag:document.getElementById('vitrina-bookmarks-remove-page').localName,parent:document.getElementById('vitrina-bookmarks-remove-page').parentNode.id,
+              context:menu.id,outsideToolbar:!toolbar.contains(document.getElementById('vitrina-bookmarks-remove-page'))},
             controls:controls.map(e=>{const r=e.getBoundingClientRect(),t=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-              return {id:e.id,rect:r.toJSON(),hit:t===e||e.contains(t),border:getComputedStyle(e).borderTopWidth};})};
+              return {id:e.id,rect:r.toJSON(),hit:t===e||e.contains(t),border:getComputedStyle(e).borderTopWidth,
+                context:e.getAttribute('context')};})};
         """)
         ids = [f'vitrina-bookmarks-page-{i}' for i in range(page_count)]
-        ids += ['vitrina-bookmarks-add-page', 'vitrina-bookmarks-remove-page']
         require([c['id'] for c in data['controls']] == ids, f"Page controls do not follow selectors: {data}")
         require(data['display'] == 'grid' and data['flow'] == 'column', f"Selector is not a column-flow grid: {data}")
+        require(data['align'] == 'center' and data['rowGap'] == 0 and data['columnGap'] == 4 and
+                data['actionsDisplay'] == 'contents', f"Selector grid/action wrapper contract changed: {data}")
         first = data['controls'][0]['rect']
-        size, gap, action_size = data['size'], data['gap'], data['actionSize']
-        require(size == 22 and gap >= 4 and action_size == 24,
-                f"Page and row-action sizing tokens are unexpected: {data}")
+        size, gap, action_size = data['size'], data['columnGap'], data['actionSize']
+        require(size == data['iconSize'] and data['iconSize'] in (16, 18) and
+                data['rowHeight'] == 28 and action_size == 24,
+                f"Page and edge-action sizing tokens are unexpected: {data}")
         for index, control in enumerate(data['controls']):
             r = control['rect']
-            page = index < page_count
-            expected_size = size if page else action_size
-            require(abs(r['width'] - expected_size) < .5 and abs(r['height'] - expected_size) < .5 and control['hit'],
+            require(abs(r['width'] - size) < .5 and abs(r['height'] - size) < .5 and control['hit'] and
+                    control['border'] == '1px' and control['context'] == 'vitrina-bookmarks-page-menu',
                     f"Page control has wrong size or is not hit-testable: {control}")
-            y = first['y'] + (index % row_count) * (size + gap) if page else (
-                data['grid']['bottom'] - action_size if index == page_count else
-                data['grid']['top'] + (28 - action_size) / 2)
-            x = first['x'] + (index // row_count) * (size + gap) if page else data['actions']['left'] + (index-page_count)*(action_size+gap)
+            y = first['y'] + (index % row_count) * data['rowHeight']
+            x = first['x'] + (index // row_count) * (size + gap)
             require(abs(r['y'] - y) < 1 and abs(r['x'] - x) < 1,
-                    f"Selectors and the fixed action rail must share bookmark rows: {data}")
-            if not page:
-                require(control['border'] == '0px', f"Page action is still framed as a selector: {control}")
-        require(data['tabs']['right'] + gap <= data['actions']['left'] + 1 and
-                abs(data['actions']['bottom'] - data['grid']['bottom']) < .5,
-                f"Page actions must be beside selectors without adding height: {data}")
+                    f"Selectors do not occupy centered full-height 28px grid rows: {data}")
+        page_plus_edge = abs(data['pagePlus']['rect']['right'] - data['toolbar']['left'])
+        require(data['pagePlus']['position'] == 'absolute' and
+                abs(data['pagePlus']['visibleWidth'] - 3) < .5 and page_plus_edge <= 3.5 and
+                abs(data['pagePlus']['rect']['bottom'] - (data['toolbar']['bottom'] - 2)) < .5 and
+                data['menu']['tag'] == 'menuitem' and data['menu']['parent'] == data['menu']['context'] and
+                data['menu']['outsideToolbar'],
+                f"Edge page plus/context menu contract changed: {data}")
         require(abs(data['container']['left'] - data['parent']['left']) <= 8 and
                 data['container']['right'] <= data['grid']['left'] + 1 and
-                abs(first['top'] - data['grid']['top']) < 1,
-                f"Page selector is not at the far left of the grid: {data}")
+                abs(first['top'] - (data['grid']['top'] + (data['rowHeight'] - size) / 2)) < 1,
+                f"Page selector is not centered in the first full-height grid row: {data}")
         self.receipt['selectorGeometry'] = data
 
     def cross_page_drag(self, guid, expected, wheel=False, column=5):
@@ -478,6 +696,10 @@ def exercise(ui, current, previous):
     ui.click('vitrina-bookmarks-page-0')
     expected['activePage'] = 0
     ui.state(expected, 'page zero remains intact after empty-page removal')
+    # Open the empty non-active page, then make the preference observer expire
+    # its explicit target. It must hide the popup instead of falling back to
+    # the currently active page.
+    ui.expire_page_menu('vitrina-bookmarks-page-1', expected)
 
     # Seed one real native item into page 1 so its row 1 is globally occupied,
     # while page 0's row 1 remains empty for the disabled-minus acceptance.
@@ -514,13 +736,15 @@ def exercise(ui, current, previous):
     ui.click('vitrina-bookmarks-remove-row-1', disabled=True)
     ui.state(expected, 'trusted pointer cannot remove a row occupied on another page', raw)
     ui.receipt['blockedRowMinus'] = blocked
-    # Return to the occupied page: its remove-page control must be unavailable.
+    # Occupied pages keep their context command visible but disabled, without
+    # reserving a hidden toolbar slot or changing the selected page.
     ui.click('vitrina-bookmarks-page-1')
     expected['activePage'] = 1
-    unavailable = ui.js("const e=document.getElementById('vitrina-bookmarks-remove-page'),r=e.getBoundingClientRect();return {hidden:e.hidden,visibility:getComputedStyle(e).visibility,rect:r.toJSON(),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}")
-    require(unavailable['hidden'] and unavailable['visibility'] == 'hidden' and
-            unavailable['rect']['width'] == 24 and not unavailable['hit'],
-            f"Occupied page removal must be unavailable while retaining its fixed slot: {unavailable}")
+    unavailable = ui.open_page_menu()
+    require(unavailable['disabled'] and not unavailable['hidden'] and unavailable['outsideToolbar'],
+            f"Occupied page removal must be disabled in its native context menu: {unavailable}")
+    ui.close_page_menu()
+    ui.state(expected, 'occupied page context menu cannot change the selected page or bookmark layout', unavailable['raw'])
     ui.click('vitrina-bookmarks-page-0')
     expected['activePage'] = 0
 

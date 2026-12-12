@@ -98,14 +98,23 @@ def main():
             wait("return document.getElementById('PlacesToolbarItems').style.getPropertyValue('--vitrina-bookmark-rows')==='1'")
             state = m.execute_script("return {rows:JSON.parse(Services.prefs.getStringPref('extensions.vitrina.bookmarks.rows')).rowCount,display:getComputedStyle(document.getElementById('vitrina-bookmarks-remove-row-1')).display}")
             assert state == {"rows": 1, "display": "none"}, state
+            approach = m.execute_script("""
+                const toolbar=document.getElementById('PersonalToolbar'),r=toolbar.getBoundingClientRect();
+                const e=document.getElementById('vitrina-bookmarks-add-row'),b=e.getBoundingClientRect();
+                const distance=parseFloat(getComputedStyle(toolbar).getPropertyValue('--vitrina-bookmark-reveal-distance'));
+                if(!(distance>0))throw new Error('Missing edge reveal token');
+                return {x:r.right-Math.min(distance/2,b.width/2),y:b.y+b.height/2};
+            """)
+            pointer(approach['x'], approach['y'])
+            wait("const e=document.getElementById('vitrina-bookmarks-add-row');return e.getAttribute('data-near')==='true' && Math.abs(new DOMMatrixReadOnly(getComputedStyle(e).transform).m41)<.1")
             m.find_element("id", "vitrina-bookmarks-add-row").click()
             wait("return document.getElementById('PlacesToolbarItems').style.getPropertyValue('--vitrina-bookmark-rows')==='2'")
             screenshot("add-row-tab")
-            shape = m.execute_script("const e=document.getElementById('vitrina-bookmarks-add-row'),s=getComputedStyle(e,'::before'),r=e.getBoundingClientRect();return {slot:[r.width,r.height],rect:r.toJSON(),clipPath:s.clipPath,background:s.backgroundColor,display:s.display,transform:s.transform,labelTransform:getComputedStyle(e.querySelector('.toolbarbutton-text')).transform}")
-            assert shape["slot"] == [24, 24] and shape["clipPath"].startswith("path("), shape
+            shape = m.execute_script("const e=document.getElementById('vitrina-bookmarks-add-row'),s=getComputedStyle(e,'::before'),r=e.getBoundingClientRect();return {slot:[r.width,r.height],rect:r.toJSON(),clipPath:s.clipPath,borderRadius:s.borderRadius,pointerEvents:s.pointerEvents,background:s.backgroundColor,display:s.display,transform:s.transform,labelTransform:getComputedStyle(e.querySelector('.toolbarbutton-text')).transform}")
+            assert shape["slot"] == [24, 24] and shape["clipPath"] == "none" and shape["borderRadius"] == "8px" and shape["pointerEvents"] == "none", shape
             assert shape["transform"] == "none" and shape["labelTransform"] == "none", shape
             receipt["addRowShape"] = shape
-            receipt["checks"].append("trusted minus/plus clicks persist rows and hide minus at one occupied row; row plus retains a square hit slot beneath tapered tab paint")
+            receipt["checks"].append("trusted minus/edge-plus clicks persist rows and hide minus at one occupied row; row plus retains a square hit slot beneath pointer-transparent rounded paint")
 
             popup_url = m.execute_script("return WebExtensionPolicy.getByID('vitrina@local').getURL('popup/popup.html')")
             m.set_context("content")
